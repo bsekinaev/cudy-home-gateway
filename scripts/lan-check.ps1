@@ -1,7 +1,28 @@
+[CmdletBinding(DefaultParameterSetName='Standalone')]
 param(
+    [Parameter(ParameterSetName='Standalone', Position=0)]
     [ValidatePattern('^[0-9a-f]{32}$')]
-    [string] $OperationToken
+    [string] $OperationToken,
+    [Parameter(Mandatory, ParameterSetName='Transaction')]
+    [ValidatePattern('\A[a-f0-9]{32}\z')]
+    [string] $TransactionId,
+    [Parameter(Mandatory, ParameterSetName='Transaction')]
+    [ValidateRange(1, 2147483647)]
+    [int] $LanInterfaceIndex,
+    [Parameter(ParameterSetName='Transaction')]
+    [string] $LanGateway = '192.168.1.1',
+    [Parameter(ParameterSetName='Transaction')]
+    [ValidateRange(1, 65535)]
+    [int] $SshPort = 22,
+    [Parameter(ParameterSetName='Transaction')]
+    [string] $IdentityFile
 )
+
+if ($PSCmdlet.ParameterSetName -eq 'Transaction') {
+    # The helper inherits these validated parameters without exposing loose tokens.
+    . (Join-Path $PSScriptRoot 'transactions/lan-witness.ps1')
+    return
+}
 
 $checks = @()
 $failed = $false

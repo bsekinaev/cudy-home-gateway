@@ -2,9 +2,9 @@
 
 Диагностика домашней сети на OpenWrt, история инцидентов и уведомления в Telegram. Gateway показывает, где оборвалась связь: у провайдера, в DNS, на выходе VPN или в отдельном клиентском профиле.
 
-**На CUDY TR3000 v1 установлена сборка `0.8.0-dev`.** После установки подтверждены работа Telegram, выход MAIN, доступность обоих VPN-резервов и выход с Windows-клиента в LAN. [Отчёт установки и проверок](docs/reports/RECOVERY_20261126_LIVE.md)
+**Последняя проверенная установка на CUDY TR3000 v1 — `1.0.0-rc.2`.** 28 ноября сверены 20 установленных файлов, проверены выходы MAIN и Torrent и доступ из домашней сети. Автоматическим переключением MAIN управляет PassWall2.
 
-[Пакеты и история выпусков](https://github.com/bsekinaev/cudy-home-gateway/releases) · [План до 1.0](docs/superpowers/plans/2026-11-26-release-1.0.md)
+[Результаты на CUDY](docs/reports/RC2_BASELINE_20261128.md) · [Приёмка версии 1.0](docs/superpowers/plans/2026-11-28-stable-1.0.md) · [История выпусков](https://github.com/bsekinaev/cudy-home-gateway/releases)
 
 ## Что показывает Gateway
 

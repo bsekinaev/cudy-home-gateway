@@ -1,0 +1,77 @@
+name: Qualify exact CUDY runtime
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        default: stage
+        options: [stage, plan, apply]
+        required: true
+      commit:
+        type: string
+        required: true
+      tree:
+        type: string
+        required: true
+      digest:
+        description: Archive SHA256 from stage (plan/apply)
+        type: string
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: cudy-production-deploy
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    env:
+      CANDIDATE: ${{ inputs.commit }}
+      TREE: ${{ inputs.tree }}
+      DIGEST: ${{ inputs.digest }}
+      OPERATION: ${{ inputs.operation }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build exact qualification artifact
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE" == "$GITHUB_SHA" && "$TREE" == "$(git rev-parse HEAD:src)" ]]
+          python3 scripts/release/qualification.py stage --archive qualification.tar --commit "$CANDIDATE" --runtime-tree "$TREE"
+      - name: Verify expected digest before network access
+        run: |
+          set -euo pipefail
+          if [[ "$OPERATION" == stage ]]; then DIGEST=$(sha256sum qualification.tar | cut -d' ' -f1); fi
+          python3 scripts/release/qualification.py verify --archive qualification.tar --commit "$CANDIDATE" --runtime-tree "$TREE" --sha256 "$DIGEST"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.operation == 'stage'
+        with:
+          name: cudy-qualification-${{ github.sha }}
+          path: qualification.tar
+      - name: Join protected deployment network
+        if: inputs.operation == 'plan' || inputs.operation == 'apply'
+        uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd
+        with:
+          oauth-client-id: ${{ secrets.TS_CD_CLIENT_ID }}
+          audience: ${{ secrets.TS_CD_AUDIENCE }}
+          tags: tag:cd
+          version: 1.94.2
+          ping: 100.84.35.92
+      - name: Deliver verified qualification bytes
+        if: inputs.operation == 'plan' || inputs.operation == 'apply'
+        env:
+          KEY: ${{ secrets.CUDY_CD_SSH_KEY }}
+          HOSTS: ${{ secrets.CUDY_CD_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(mktemp -d)
+          trap 'rm -f "$d/key" "$d/hosts"; rmdir "$d"' EXIT
+          printf '%s\n' "$KEY" > "$d/key"
+          printf '%s\n' "$HOSTS" > "$d/hosts"
+          python3 scripts/release/qualification.py "$OPERATION" --archive qualification.tar --commit "$CANDIDATE" --runtime-tree "$TREE" --sha256 "$DIGEST" --key "$d/key" --known-hosts "$d/hosts"

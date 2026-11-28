@@ -17,7 +17,7 @@ class AcceptanceTests(unittest.TestCase):
             (self.repo / 'src' / name).chmod(0o755)
 
     def stable(self):
-        (self.repo / 'src/usr/lib/home-gateway/common.sh').write_text("HG_VERSION='1.0.0'\n")
+        (self.repo / 'src/usr/lib/home-gateway/common.sh').write_bytes(b"HG_VERSION='1.0.0'\n")
         self.git('add', 'src'); self.git('commit', '-qm', 'synthetic stable runtime')
 
     def record(self):
@@ -62,7 +62,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_bound_runtime_drift_is_rejected(self):
         self.stable(); self.save(self.record())
-        (self.repo / 'src/usr/bin/gateway').write_text('#!/bin/sh\nexit 1\n')
+        (self.repo / 'src/usr/bin/gateway').write_bytes(b'#!/bin/sh\nexit 1\n')
         self.git('add', 'src'); self.git('commit', '-qm', 'changed runtime')
         with self.assertRaisesRegex(ValueError, 'STABLE_ACCEPTANCE_RUNTIME_IDENTITY'):
             build(self.repo, 'HEAD', self.root / 'out')

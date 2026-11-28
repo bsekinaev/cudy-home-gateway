@@ -1452,7 +1452,49 @@ function advance_main_fixture(mode, path, current, snapshot, candidate) {
     return 0;
 }
 
-function main_intent(mode) {
+function lan_window(current) {
+    let boot = trim(fs.readfile('/proc/sys/kernel/random/boot_id') ?? '');
+    let now = int(split(trim(fs.readfile('/proc/uptime') ?? ''), ' ')[0]);
+    if (current?.phase != 'APPLIED' || current.boot_id !== boot ||
+        type(current.token) != 'string' || !match(current.token, /^[0-9a-f]{32}$/) ||
+        type(current.apply_uptime) != 'int' || type(current.deadline_uptime) != 'int' ||
+        current.deadline_uptime <= current.apply_uptime || now < current.apply_uptime ||
+        now >= current.deadline_uptime)
+        return null;
+    return now;
+}
+
+function main_lan_witness(mode, path, current, receipt) {
+    let now = lan_window(current);
+    let config = getenv('HG_MAIN_CONFIG_FILE') || '/etc/config/passwall2';
+    if (now == null || ARGV[2] !== current.id || !main_snapshot_matches(config, current.candidate_sha256))
+        return 75;
+    if (mode == 'challenge') {
+        printf('%J\n', { schema_version: 2, transaction_id: current.id, phase: 'VERIFYING',
+            token: current.token, boot_id: current.boot_id, issued_uptime: now, deadline_uptime: current.deadline_uptime });
+        return 0;
+    }
+    if (receipt?.schema_version !== 2 || receipt.transaction_id !== current.id ||
+        receipt.boot_id !== current.boot_id || receipt.token !== current.token ||
+        type(receipt.checks) != 'array' || length(receipt.checks) != 2)
+        return 2;
+    let targets = [ 'https://www.google.com/generate_204', 'https://cp.cloudflare.com/' ];
+    for (let i = 0; i < length(targets); i++) {
+        let probe = receipt.checks[i];
+        if (probe?.Target !== targets[i] || probe.HTTP !== '204' ||
+            probe.CurlExit !== 0 || probe.Passed !== true)
+            return 2;
+    }
+    let check = run_gateway([ 'main-transaction', 'verify-runtime', current.candidate ]);
+    if (check.code != 0 || lan_window(current) == null || !main_snapshot_matches(config, current.candidate_sha256))
+        return 75;
+    if (!persist_main_fixture_phase(path, current, 'COMMITTED'))
+        return 70;
+    printf('%J\n', { schema_version: 2, transaction_id: current.id, phase: 'COMMITTED' });
+    return 0;
+}
+
+function main_intent(mode, receipt) {
     if (fs.lstat(STATE_DIR)?.type != 'directory')
         return 70;
     let path = STATE_DIR + '/main-intent.json';
@@ -1482,6 +1524,10 @@ function main_intent(mode) {
          (type(current.candidate_sha256) != 'string' || match(current.candidate_sha256, /^[a-f0-9]{64}$/) == null ||
           !main_snapshot_matches(staged_path, current.candidate_sha256))))) {
         rc = 70;
+    } else if (mode == 'challenge' || mode == 'confirm') {
+        rc = main_lan_witness(mode, path, current, receipt);
+        lock.close();
+        return rc;
     } else if (mode == 'cancel') {
         if (current == null || ARGV[2] != current.id ||
             index([ 'PREPARED', 'CANCELLED' ], current.phase) < 0)
@@ -1588,6 +1634,18 @@ case 'transaction-prepare':
     break;
 case 'transaction-cancel':
     rc = main_intent('cancel');
+    break;
+case 'transaction-challenge':
+    rc = main_intent('challenge');
+    break;
+case 'transaction-confirm':
+    // Read the complete small receipt before acquiring the shared journal lock.
+    let raw_witness = fs.stdin.read(4097);
+    let witness;
+    if (type(raw_witness) == 'string' && length(raw_witness) <= 4096) {
+        try { witness = json(raw_witness); } catch (err) {}
+    }
+    rc = type(witness) == 'object' ? main_intent('confirm', witness) : 2;
     break;
 case 'transaction-intent':
     rc = main_intent('prepare');
