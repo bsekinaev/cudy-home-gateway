@@ -4,7 +4,7 @@
 
 **Последняя проверенная установка на CUDY TR3000 v1 — `1.0.0-rc.2`.** 28 ноября сверены 20 установленных файлов, проверены выходы MAIN и Torrent и доступ из домашней сети. Автоматическим переключением MAIN управляет PassWall2.
 
-[Результаты на CUDY](docs/reports/RC2_BASELINE_20261128.md) · [Приёмка версии 1.0](docs/superpowers/plans/2026-11-28-stable-1.0.md) · [История выпусков](https://github.com/bsekinaev/cudy-home-gateway/releases)
+[Руководство к версии 1.0](docs/RELEASE_1_0.md) · [Результаты на CUDY](docs/reports/RC2_BASELINE_20261128.md) · [Приёмка версии 1.0](docs/superpowers/plans/2026-11-28-stable-1.0.md) · [История выпусков](https://github.com/bsekinaev/cudy-home-gateway/releases)
 
 ## Что показывает Gateway
 
