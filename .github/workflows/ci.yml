@@ -100,7 +100,8 @@ jobs:
           # Ubuntu's reduced BusyBox lacks fsync; install the pinned host build
           # only on this disposable CI worker, never in a release/router kit.
           work=$(mktemp -d)
-          curl -fsSL --retry 2 https://busybox.net/downloads/busybox-1.37.0.tar.bz2 -o "$work/source.tar.bz2"
+          curl -fsSL --connect-timeout 8 --max-time 60 https://sources.buildroot.net/busybox/busybox-1.37.0.tar.bz2 -o "$work/source.tar.bz2" ||
+            curl -fsSL --connect-timeout 8 --max-time 60 --retry 2 https://busybox.net/downloads/busybox-1.37.0.tar.bz2 -o "$work/source.tar.bz2"
           echo "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4  $work/source.tar.bz2" | sha256sum -c -
           tar -xjf "$work/source.tar.bz2" -C "$work"
           make -C "$work/busybox-1.37.0" defconfig > "$work/config.log" 2>&1
