@@ -9,12 +9,18 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      validation_only:
+        description: Run CI for qualification without producing a release archive
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.validation_only && 'validation' || 'release' }}
   cancel-in-progress: true
 
 env:
@@ -26,6 +32,8 @@ jobs:
     name: Validate control plane
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      stable_1_0_0: ${{ steps.runtime.outputs.stable_1_0_0 }}
 
     env:
       # Exact ucode revision validated on the target CUDY/OpenWrt runtime.
@@ -40,6 +48,13 @@ jobs:
           persist-credentials: false
       - name: Verify exact candidate checkout
         run: test "$(git rev-parse HEAD)" = "$HG_CANDIDATE_SHA"
+
+      - name: Identify the exact 1.0.0 qualification runtime
+        id: runtime
+        run: |
+          if grep -Fxq "HG_VERSION='1.0.0'" src/usr/lib/home-gateway/common.sh; then
+            echo 'stable_1_0_0=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Check changed-file whitespace
         shell: bash
@@ -124,6 +139,24 @@ jobs:
       # deployment suite on pinned 1.37 with mandatory applet checks instead.
       - name: Deployment, crash recovery and regression on pinned BusyBox 1.37.0
         run: sudo env "PATH=$PATH" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" ./scripts/ci/check-busybox137.sh
+
+  release-bundle:
+    name: Build gated release bundle
+    needs: validate
+    if: >-
+      (github.event_name != 'workflow_dispatch' || !inputs.validation_only) &&
+      (github.event_name != 'pull_request' || needs.validate.outputs.stable_1_0_0 != 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the validated candidate and tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.HG_CANDIDATE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        run: test "$(git rev-parse HEAD)" = "$HG_CANDIDATE_SHA"
 
       - name: Build release bundle
         run: python3 scripts/release/build.py --ref HEAD --output dist

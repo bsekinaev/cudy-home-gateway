@@ -4,11 +4,15 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
 import unittest
+from unittest.mock import patch
 
 from build import build
 import test_build
@@ -22,12 +26,52 @@ import qualification
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_qualification_requires_successful_main_ci_for_same_repo_and_commit(self):
+        commit = 'c' * 40
+        run = dict(conclusion='success', status='completed', head_sha=commit, head_branch='main',
+                   event='workflow_dispatch', path='.github/workflows/ci.yml',
+                   head_repository={'full_name': 'owner/repo'})
+        with patch.object(qualification, 'api', return_value=run) as api:
+            qualification.check_ci('owner/repo', '812', commit)
+            api.assert_called_once_with('repos/owner/repo/actions/runs/812')
+            for malformed in ('', '../', '18/77'):
+                with self.assertRaises(ValueError):
+                    qualification.check_ci('owner/repo', malformed, commit)
+            api.assert_called_once()
+            for field, bad in [('head_branch', 'feature/other'), ('head_sha', 'd' * 40),
+                               ('conclusion', 'failure'), ('event', 'pull_request'),
+                               ('path', '.github/workflows/qualification.yml'),
+                               ('head_repository', {'full_name': 'fork/repo'})]:
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    api.return_value = dict(run, **{field: bad})
+                    qualification.check_ci('owner/repo', '812', commit)
+
+    def test_validation_only_dispatch_runs_tests_and_skips_the_entire_release_job(self):
+        flow = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        validation, sep, remainder = flow.partition('\n  release-bundle:\n')
+        self.assertTrue(sep, 'Release packaging must be separate from CI validation')
+        self.assertIn('validation_only:', validation)
+        self.assertIn('default: false', validation)
+        self.assertIn('Run repository CI checks', validation)
+        self.assertNotIn('scripts/release/build.py --ref', validation)
+        # The candidate must also be able to reach main via a green required PR check.
+        self.assertIn('stable_1_0_0:', validation)
+        self.assertIn("HG_VERSION='1.0.0'", validation)
+        release = remainder.split('\n  isolated-openwrt:', 1)[0]
+        self.assertIn("github.event_name != 'workflow_dispatch' || !inputs.validation_only", release)
+        self.assertIn("github.event_name != 'pull_request' || needs.validate.outputs.stable_1_0_0 != 'true'", release)
+        self.assertIn('needs: validate', release)
+        self.assertIn('scripts/release/build.py --ref', release)
+        self.assertIn('scripts/release/verify.py', release)
+        self.assertIn('name: home-gateway-', release)
+        self.assertIn('fetch-depth: 0', release)
+
     def test_manual_protected_stage_and_pinned_delivery(self):
         flow = (ROOT / '.github/workflows/qualification.yml').read_text(encoding='utf-8')
         for text in ('workflow_dispatch:', 'default: stage', 'environment: production',
                      'group: cudy-production-deploy', 'cancel-in-progress: false', 'contents: read',
                      'refs/heads/main', 'persist-credentials: false', 'fetch-depth: 0',
-                     '"$CANDIDATE" == "$GITHUB_SHA"', 'qualification.py stage',
+                     '"$CANDIDATE" == "$GITHUB_SHA"', 'qualification.py stage', '--ci-run-id "$CI_RUN_ID"',
                      'qualification.py verify', 'cudy-qualification-', 'tag:cd'):
             self.assertIn(text, flow)
         self.assertNotRegex(flow, r'(?m)^  (?:push|pull_request|workflow_call):')
@@ -148,3 +192,53 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'inventory changed'):
             self.stage()
         self.assertFalse(self.archive.exists())
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('busybox'), 'Linux receiver fixture with BusyBox')
+    def test_qualified_request_installs_and_rolls_back_on_isolated_receiver(self):
+        root = self.root / 'router'
+        root.mkdir()
+        (root / '.hg-deploy-test-root').touch()
+        (root / 'etc/home-gateway-deploy').mkdir(parents=True)
+        (root / 'tmp').mkdir()
+        tools = root / 'test-bin'
+        tools.mkdir()
+        for name in ('ucode', 'sync'):
+            helper = tools / name
+            helper.write_bytes(b'#!/bin/sh\nexit 0\n')
+            helper.chmod(0o755)
+        (tools / 'busybox').symlink_to(shutil.which('busybox'))
+        # Both revisions have a synthetic stopped Telegram service.
+        service = self.repo / 'src' / PATHS[0]
+        service.write_bytes(b'#!/bin/sh\n[ "$1" != running ]\n')
+        self.git('add', 'src/' + PATHS[0])
+        self.git('update-index', '--chmod=+x', 'src/' + PATHS[0])
+        self.git('commit', '-qm', 'stopped service fixture')
+        self.commit = self.git('rev-parse', 'HEAD').decode().strip()
+        self.tree = self.git('rev-parse', 'HEAD:src').decode().strip()
+        for path in PATHS:
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self.git('show', self.commit + ':src/' + path))
+            target.chmod(0o755 if path in PATHS[:3] else 0o644)
+        common = root / 'usr/lib/home-gateway/common.sh'
+        common.write_bytes(b"HG_VERSION='1.0.0-rc.2'\n")
+        before = {p: (root / p).read_bytes() for p in PATHS}
+        request = self.verified(self.stage())
+        engine = ['/bin/sh', str(ROOT / 'scripts/deploy/engine.sh'), '--test-root', str(root)]
+
+        def receiver(operation):
+            args = [operation]
+            if operation in ('plan', 'apply'):
+                args += [self.commit, hashlib.sha256(request).hexdigest()]
+            result = subprocess.run(engine + args, input=request if len(args) > 1 else b'',
+                                    capture_output=True, timeout=30, env=dict(os.environ, HG_TEST_BIN=str(tools)))
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            return result.stdout
+
+        self.assertIn(b'CHANGED=1', receiver('plan'))
+        self.assertEqual(common.read_bytes(), before['usr/lib/home-gateway/common.sh'])
+        self.assertIn(b'DEPLOY_RESULT=PASS', receiver('apply'))
+        for path in PATHS:
+            self.assertEqual((root / path).read_bytes(), self.git('show', self.commit + ':src/' + path))
+        self.assertIn(b'DEPLOY_RESULT=ROLLED_BACK', receiver('rollback'))
+        self.assertEqual({p: (root / p).read_bytes() for p in PATHS}, before)

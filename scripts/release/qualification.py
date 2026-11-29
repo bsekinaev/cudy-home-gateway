@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -11,7 +12,15 @@ from build import git, read_runtime, runtime_manifest, write_tar
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/deploy'))
+from fetch_release import api, validate_run
 from transport import MAX_WIRE_FILE, encode_files, send_request
+
+
+def check_ci(repository, run_id, commit):
+    if not re.fullmatch(r'[1-9][0-9]*', run_id):
+        raise ValueError('Invalid CI run ID')
+    run = api(f'repos/{repository}/actions/runs/{run_id}')
+    validate_run(run, repository, commit, 'main')
 
 
 def candidate(repo, commit, tree):
@@ -63,12 +72,15 @@ def main():
     parser.add_argument('--archive', required=True, type=Path)
     parser.add_argument('--commit', required=True)
     parser.add_argument('--runtime-tree', required=True)
+    parser.add_argument('--ci-run-id', help='Check provenance of a successful CI run before staging')
     parser.add_argument('--sha256')
     parser.add_argument('--key', type=Path)
     parser.add_argument('--known-hosts', type=Path)
     args = parser.parse_args()
     pins = (ROOT, args.commit, args.runtime_tree, args.archive)
     if args.operation == 'stage':
+        if args.ci_run_id is not None:
+            check_ci(os.environ['GITHUB_REPOSITORY'], args.ci_run_id, args.commit)
         digest = stage(*pins)
     else:
         if args.sha256 is None:
