@@ -6,7 +6,8 @@ cd "$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 archive="$work/busybox-1.37.0.tar.bz2"
-curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 \
+curl -fsSL --connect-timeout 8 --max-time 60 https://sources.buildroot.net/busybox/busybox-1.37.0.tar.bz2 -o "$archive" ||
+    curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 \
     https://busybox.net/downloads/busybox-1.37.0.tar.bz2 -o "$archive"
 printf '%s  %s\n' 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4 "$archive" | sha256sum -c -
 # Extraction is permitted only after the exact source archive SHA is pinned.
