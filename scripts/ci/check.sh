@@ -13,7 +13,7 @@ pass() {
     printf '[PASS] %s\n' "$*"
 }
 
-printf 'CUDY Home Gateway — CI checks\n\n'
+printf 'CUDY Home Gateway вЂ” CI checks\n\n'
 
 # Tracked secret/private deployment files must never enter Git.
 tracked_forbidden="$(
@@ -121,6 +121,10 @@ pass 'Private backup offline validation contracts'
 HG_TEST_BUSYBOX=busybox python3 -m unittest discover -s scripts/transactions -p 'test_*.py' -v ||
     fail 'MAIN transaction read-only planning contracts'
 pass 'MAIN transaction read-only planning contracts'
+
+BUSYBOX="$(command -v busybox)" python3 -m unittest discover -s scripts/passwall_compat -p 'test_*.py' -v ||
+    fail 'Bounded PassWall2 reserve selection'
+pass 'Bounded PassWall2 reserve selection'
 python3 -m unittest discover -s scripts/actions -p 'test_*.py' -v ||
     fail 'Safe Actions confirmation/replay/crash contracts'
 pass 'Safe Actions confirmation/replay/crash contracts'
