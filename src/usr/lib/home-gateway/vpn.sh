@@ -697,14 +697,23 @@ hg_config_check() (
 
     ci_snapshot() {
         local raw
-        raw="$(timeout -k 1 4 uci -q show passwall2 2>/dev/null | head -c 1048577)" || return 1
+        raw="$(timeout -k 1 4 uci -q show passwall2 2>/dev/null | head -c 1048577
+            [ "$?" -eq 0 ] || exit 1
+            printf '.')"
+        [ "$?" -eq 0 ] || return 1
+        raw="${raw%.}"
         [ -n "$raw" ] && [ "${#raw}" -lt 1048576 ] || return 1
-        printf '%s' "$raw"
+        case "$raw" in *"$newline") ;; *) return 1 ;; esac
+        printf '%s.' "$raw"
     }
 
     ci_pending() {
         local raw
-        raw="$(timeout -k 1 2 uci -q changes passwall2 2>/dev/null | head -c 4097)" || return 2
+        raw="$(timeout -k 1 2 uci -q changes passwall2 2>/dev/null | head -c 4097
+            [ "$?" -eq 0 ] || exit 1
+            printf '.')"
+        [ "$?" -eq 0 ] || return 2
+        raw="${raw%.}"
         [ "${#raw}" -lt 4096 ] || return 2
         [ -z "$raw" ] || return 1
     }
@@ -715,11 +724,11 @@ hg_config_check() (
     }
 
     ci_has_key() {
-        printf '%s\n' "$before" | awk -F= -v key="$1" '$1==key {found=1} END {exit !found}'
+        printf '%s' "${before%.}" | awk -F= -v key="$1" '$1==key {found=1} END {exit !found}'
     }
 
     ci_node() {
-        local id="$1" section rc kind proto address
+        local id="$1" section rc kind proto address port
         if [ "$id" = examplenode ]; then printf PLACEHOLDER_NODE; return; fi
         if ! ci_id "$id"; then printf NODE_NOT_FOUND; return; fi
         section="$(ci_get "passwall2.$id")"; rc=$?
@@ -732,6 +741,10 @@ hg_config_check() (
             return
         fi
         if [ "$section" != nodes ]; then printf ROLE_MISMATCH; return; fi
+        address="$(ci_get "passwall2.$id.address")"; rc=$?
+        if [ "$rc" -eq 0 ] && [ "$address" = passwall2.github ]; then
+            printf PLACEHOLDER_NODE; return
+        fi
         kind="$(ci_get "passwall2.$id.type")" || { printf OBSERVATION_INVALID; return; }
         proto="$(ci_get "passwall2.$id.protocol")" || { printf OBSERVATION_INVALID; return; }
         # The installed, audited role family is Xray/VLESS. Other families
@@ -739,26 +752,56 @@ hg_config_check() (
         if [ "$kind" != Xray ] || [ "$proto" != vless ]; then
             printf ROLE_MISMATCH; return
         fi
-        address="$(ci_get "passwall2.$id.address")" || { printf OBSERVATION_INVALID; return; }
-        if [ "$address" = passwall2.github ]; then printf PLACEHOLDER_NODE; return; fi
+        [ "$rc" -eq 0 ] || { printf OBSERVATION_INVALID; return; }
         if [ -z "$address" ]; then printf ROLE_MISMATCH; return; fi
+        port="$(ci_get "passwall2.$id.port")" || { printf OBSERVATION_INVALID; return; }
+        case "$port" in ''|*[!0-9]*) printf ROLE_MISMATCH; return ;; esac
+        if [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+            printf ROLE_MISMATCH; return
+        fi
         printf PASS
     }
 
     ci_profile() {
-        local p="$1" expected="$2" section enabled port node
-        section="$(ci_get "passwall2.$p")" || { printf OBSERVATION_INVALID; return; }
+        local p="$1" expected="$2" section enabled port node global rc
+        global="$(ci_get 'passwall2.@global[0].socks_enabled')" || { printf OBSERVATION_INVALID; return; }
+        if [ "$global" != 1 ]; then printf PROFILE_DISABLED; return; fi
+        section="$(ci_get "passwall2.$p")"; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -eq 1 ] && ! ci_has_key "passwall2.$p"; then
+                printf PROFILE_MISSING
+            else
+                printf OBSERVATION_INVALID
+            fi
+            return
+        fi
         enabled="$(ci_get "passwall2.$p.enabled")" || { printf OBSERVATION_INVALID; return; }
         port="$(ci_get "passwall2.$p.port")" || { printf OBSERVATION_INVALID; return; }
         if [ "$enabled" != 1 ]; then printf PROFILE_DISABLED; return; fi
         if [ "$section" != socks ] || [ "$port" != "$expected" ]; then printf ROLE_MISMATCH; return; fi
-        node="$(ci_get "passwall2.$p.node")" || { printf OBSERVATION_INVALID; return; }
+        node="$(ci_get "passwall2.$p.node")"; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -eq 1 ] && ! ci_has_key "passwall2.$p.node"; then
+                printf NODE_NOT_FOUND
+            else
+                printf OBSERVATION_INVALID
+            fi
+            return
+        fi
         ci_node "$node"
     }
 
     ci_backups() {
         local pool rc main id seen=' ' count=0 result
-        main="$(ci_get passwall2.socks_P8ART.node)" || { printf OBSERVATION_INVALID; return; }
+        main="$(ci_get passwall2.socks_P8ART.node)"; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -eq 1 ] && ! ci_has_key passwall2.socks_P8ART.node; then
+                printf NODE_NOT_FOUND
+            else
+                printf OBSERVATION_INVALID
+            fi
+            return
+        fi
         pool="$(ci_get passwall2.socks_P8ART.autoswitch_backup_node)"; rc=$?
         if [ "$rc" -ne 0 ]; then
             if [ "$rc" -eq 1 ] && ! ci_has_key passwall2.socks_P8ART.autoswitch_backup_node; then
@@ -852,17 +895,17 @@ hg_config_check() (
     }
 
     ci_emit() {
-        local state="$1" reason="$2" valid="$3" rc="$4"
+        local state="$1" reason="$2" valid="$3" rc="$4" checks_ready="${5:-$3}"
         if [ "$mode" = --json ]; then
             printf '{"schema_version":1,"state":"%s","observation_valid":%s,"observation_only":true,"changes_applied":false,"reason":"%s","checks":{' "$state" "$valid" "$reason"
-            if [ "$valid" = true ]; then
+            if [ "$checks_ready" = true ]; then
                 printf '"main_binding":"%s","backup_pool":"%s","torrent_binding":"%s","redmi_binding":"%s","shunt_policy":"%s","ipv4_killswitch_presence":"%s"' \
                     "$main_result" "$backup_result" "$torrent_result" "$redmi_result" "$shunt_result" "$kill_result"
             fi
             printf '}}\n'
         else
             printf 'config-check: %s (%s)\n' "$state" "$reason"
-            if [ "$valid" = true ]; then
+            if [ "$checks_ready" = true ]; then
                 printf 'MAIN: %s\nBACKUP: %s\nTORRENT: %s\nREDMI: %s\nSHUNT: %s\nIPv4 rule presence: %s\n' \
                     "$main_result" "$backup_result" "$torrent_result" "$redmi_result" "$shunt_result" "$kill_result"
             fi
@@ -894,6 +937,6 @@ hg_config_check() (
     case "$result" in
         OK) ci_emit OK CHECKS_PASSED true 0 ;;
         INVALID) ci_emit INVALID INTEGRITY_VIOLATION true 1 ;;
-        *) ci_emit UNKNOWN INCOMPLETE_CHECKS true 70 ;;
+        *) ci_emit UNKNOWN INCOMPLETE_CHECKS false 70 true ;;
     esac
 )

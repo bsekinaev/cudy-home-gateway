@@ -133,7 +133,7 @@ main() {
             [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = '--json' ]; } ||
                 return "$HG_EXIT_USAGE"
             config_rc=0
-            timeout -k 2 45 busybox ash -c '. "$1"; hg_config_check "$2"' \
+            timeout -k 2 45 busybox ash -c '. "$1" || exit 71; hg_config_check "$2"' \
                 config-check "${HG_LIBDIR}/vpn.sh" "${2:-text}" 2>/dev/null || config_rc=$?
             case "$config_rc" in
                 0|1|70) return "$config_rc" ;;

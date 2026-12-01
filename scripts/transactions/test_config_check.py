@@ -19,6 +19,7 @@ class ConfigCheckTests(unittest.TestCase):
         self.data = {
             "passwall2.@global[0].enabled": "1",
             "passwall2.@global[0].acl_enable": "1",
+            "passwall2.@global[0].socks_enabled": "1",
             "passwall2.@global[0].node": "rulenode",
             "passwall2.rulenode": "nodes",
             "passwall2.rulenode.protocol": "_shunt",
@@ -44,6 +45,7 @@ class ConfigCheckTests(unittest.TestCase):
             self.data["passwall2." + node + ".type"] = "Xray"
             self.data["passwall2." + node + ".protocol"] = "vless"
             self.data["passwall2." + node + ".address"] = "secret.example.invalid"
+            self.data["passwall2." + node + ".port"] = "443"
         self.options = {}
         self.rule = 'ip saddr 192.0.2.9 counter packets 0 bytes 0 jump reject_to_wan comment "!fw4: Redmi VPN Kill-Switch"'
         self.stub("uci", r'''import json, os, sys
@@ -124,6 +126,7 @@ print("} }")
         self.assertEqual(doc["state"], state)
         self.assertTrue(doc["observation_only"])
         self.assertFalse(doc["changes_applied"])
+        self.assertEqual(doc["observation_valid"], state != "UNKNOWN")
         if key:
             self.assertEqual(doc["checks"][key], reason)
         elif reason:
@@ -190,6 +193,29 @@ print("} }")
             self.assertEqual(doc["checks"], {})
         self.options = {"nft_fail": True}
         self.check(70, "UNKNOWN", "ipv4_killswitch_presence", "OBSERVATION_INVALID")
+
+    def test_global_socks_disabled(self):
+        self.data["passwall2.@global[0].socks_enabled"] = "0"
+        doc = self.check(1, "INVALID", "main_binding", "PROFILE_DISABLED")
+        self.assertEqual(doc["checks"]["torrent_binding"], "PROFILE_DISABLED")
+
+    def test_missing_profile_and_binding(self):
+        del self.data["passwall2.socks_hLPwH"]
+        self.check(1, "INVALID", "torrent_binding", "PROFILE_MISSING")
+        self.data["passwall2.socks_hLPwH"] = "socks"
+        del self.data["passwall2.socks_P8ART.node"]
+        self.check(1, "INVALID", "main_binding", "NODE_NOT_FOUND")
+
+    def test_endpoint_port_and_alias_placeholder(self):
+        key = "passwall2.private_main.port"
+        for value in ("0", "65536", "invalid", "123456"):
+            with self.subTest(value=value):
+                self.data[key] = value
+                self.check(1, "INVALID", "main_binding", "ROLE_MISMATCH")
+        self.data[key] = "443"
+        self.data["passwall2.private_main.address"] = "passwall2.github"
+        self.data["passwall2.private_main.protocol"] = "socks"
+        self.check(1, "INVALID", "main_binding", "PLACEHOLDER_NODE")
 
     def test_bad_read_is_not_pass(self):
         self.data["passwall2.socks_P8ART.port"] = "1082\nextra"
