@@ -665,3 +665,234 @@ hg_recovery_scan() (
         [ "$(uci -q get passwall2.socks_P8ART.autoswitch_backup_node)" = "$reserves" ] || return 70
     [ "$passed" -gt 0 ] || return 70
 )
+
+
+# HGREL-002: configured-role integrity only. No probes, service or UCI writes.
+# The CLI runs this in a bounded child. No raw UCI/nft output leaves the child.
+hg_config_check() (
+    set +x
+    set +e
+    set -f
+    set -o pipefail
+    export LC_ALL=C
+    mode="$1"
+    newline="$(printf '\n.')"; newline="${newline%.}"
+    cr="$(printf '\r')"
+
+    # Preserve the final LF and detect truncation/multiline scalar values.
+    ci_get() {
+        local raw rc
+        raw="$(timeout -k 1 2 uci -q get "$1" 2>/dev/null | head -c 4098
+            rc=$?
+            [ "$rc" -eq 0 ] || exit "$rc"
+            printf '.')"
+        rc=$?
+        [ "$rc" -eq 0 ] || return "$rc"
+        raw="${raw%.}"
+        [ "${#raw}" -le 4097 ] || return 2
+        case "$raw" in *"$newline") raw="${raw%"$newline"}" ;; *) return 2 ;; esac
+        case "$raw" in *"$newline"*|*"$cr"*) return 2 ;; esac
+        printf '%s' "$raw"
+    }
+
+    ci_snapshot() {
+        local raw
+        raw="$(timeout -k 1 4 uci -q show passwall2 2>/dev/null | head -c 1048577)" || return 1
+        [ -n "$raw" ] && [ "${#raw}" -lt 1048576 ] || return 1
+        printf '%s' "$raw"
+    }
+
+    ci_pending() {
+        local raw
+        raw="$(timeout -k 1 2 uci -q changes passwall2 2>/dev/null | head -c 4097)" || return 2
+        [ "${#raw}" -lt 4096 ] || return 2
+        [ -z "$raw" ] || return 1
+    }
+
+    ci_id() {
+        case "$1" in ''|*[!a-zA-Z0-9_]*) return 1 ;; esac
+        [ "${#1}" -le 64 ]
+    }
+
+    ci_has_key() {
+        printf '%s\n' "$before" | awk -F= -v key="$1" '$1==key {found=1} END {exit !found}'
+    }
+
+    ci_node() {
+        local id="$1" section rc kind proto address
+        if [ "$id" = examplenode ]; then printf PLACEHOLDER_NODE; return; fi
+        if ! ci_id "$id"; then printf NODE_NOT_FOUND; return; fi
+        section="$(ci_get "passwall2.$id")"; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -eq 1 ] && ! ci_has_key "passwall2.$id"; then
+                printf NODE_NOT_FOUND
+            else
+                printf OBSERVATION_INVALID
+            fi
+            return
+        fi
+        if [ "$section" != nodes ]; then printf ROLE_MISMATCH; return; fi
+        address="$(ci_get "passwall2.$id.address")" || { printf OBSERVATION_INVALID; return; }
+        if [ "$address" = passwall2.github ]; then printf PLACEHOLDER_NODE; return; fi
+        kind="$(ci_get "passwall2.$id.type")" || { printf OBSERVATION_INVALID; return; }
+        proto="$(ci_get "passwall2.$id.protocol")" || { printf OBSERVATION_INVALID; return; }
+        # The installed, audited role family is Xray/VLESS. Other families
+        # are not certified by this validator; do not treat them as usable.
+        if [ "$kind" != Xray ] || [ "$proto" != vless ] || [ -z "$address" ]; then
+            printf ROLE_MISMATCH; return
+        fi
+        printf PASS
+    }
+
+    ci_profile() {
+        local p="$1" expected="$2" section enabled port node
+        section="$(ci_get "passwall2.$p")" || { printf OBSERVATION_INVALID; return; }
+        enabled="$(ci_get "passwall2.$p.enabled")" || { printf OBSERVATION_INVALID; return; }
+        port="$(ci_get "passwall2.$p.port")" || { printf OBSERVATION_INVALID; return; }
+        if [ "$enabled" != 1 ]; then printf PROFILE_DISABLED; return; fi
+        if [ "$section" != socks ] || [ "$port" != "$expected" ]; then printf ROLE_MISMATCH; return; fi
+        node="$(ci_get "passwall2.$p.node")" || { printf OBSERVATION_INVALID; return; }
+        ci_node "$node"
+    }
+
+    ci_backups() {
+        local pool rc main id seen=' ' count=0 result
+        main="$(ci_get passwall2.socks_P8ART.node)" || { printf OBSERVATION_INVALID; return; }
+        pool="$(ci_get passwall2.socks_P8ART.autoswitch_backup_node)"; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -eq 1 ] && ! ci_has_key passwall2.socks_P8ART.autoswitch_backup_node; then
+                printf BACKUP_POOL_EMPTY
+            else
+                printf OBSERVATION_INVALID
+            fi
+            return
+        fi
+        for id in $pool; do
+            count=$((count + 1))
+            [ "$count" -le 8 ] || { printf OBSERVATION_INVALID; return; }
+            if [ "$id" = "$main" ]; then printf BACKUP_DUPLICATE; return; fi
+            case "$seen" in *" $id "*) printf BACKUP_DUPLICATE; return ;; esac
+            seen="$seen$id "
+            result="$(ci_node "$id")"
+            [ "$result" = PASS ] || { printf '%s' "$result"; return; }
+        done
+        if [ "$count" -eq 0 ]; then printf BACKUP_POOL_EMPTY; else printf PASS; fi
+    }
+
+    ci_shunt() {
+        local g enabled section protocol default always
+        g="$(ci_get 'passwall2.@global[0].node')" || { printf OBSERVATION_INVALID; return; }
+        enabled="$(ci_get 'passwall2.@global[0].enabled')" || { printf OBSERVATION_INVALID; return; }
+        section="$(ci_get passwall2.rulenode)" || { printf OBSERVATION_INVALID; return; }
+        protocol="$(ci_get passwall2.rulenode.protocol)" || { printf OBSERVATION_INVALID; return; }
+        default="$(ci_get passwall2.rulenode.default_node)" || { printf OBSERVATION_INVALID; return; }
+        always="$(ci_get passwall2.rulenode.PROXY_ALWAYS)" || { printf OBSERVATION_INVALID; return; }
+        if [ "$enabled" != 1 ]; then printf PROFILE_DISABLED; return; fi
+        if [ "$g" = rulenode ] && [ "$section" = nodes ] && [ "$protocol" = _shunt ] &&
+            [ "$default" = socks_P8ART ] && [ "$always" = socks_P8ART ]; then
+            printf PASS
+        else
+            printf SHUNT_INVALID
+        fi
+    }
+
+    ci_redmi_identity() {
+        local sources token ip='' mac=''
+        sources="$(ci_get passwall2.acl_A2dNs.sources)" || return 2
+        for token in $sources; do
+            if printf '%s\n' "$token" | awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || $i>255 || (length($i)>1 && $i~/^0/)) exit 1}'; then
+                [ -z "$ip" ] || return 1
+                ip="$token"
+            elif printf '%s\n' "$token" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'; then
+                [ -z "$mac" ] || return 1
+                mac="$token"
+            else
+                return 1
+            fi
+        done
+        [ -n "$ip" ] && [ -n "$mac" ] || return 1
+        printf '%s' "$ip"
+    }
+
+    ci_redmi() {
+        local section enabled global remark node rc
+        section="$(ci_get passwall2.acl_A2dNs)" || { printf OBSERVATION_INVALID; return; }
+        enabled="$(ci_get passwall2.acl_A2dNs.enabled)" || { printf OBSERVATION_INVALID; return; }
+        global="$(ci_get 'passwall2.@global[0].acl_enable')" || { printf OBSERVATION_INVALID; return; }
+        remark="$(ci_get passwall2.acl_A2dNs.remarks)" || { printf OBSERVATION_INVALID; return; }
+        if [ "$section" != acl_rule ] || [ "$enabled" != 1 ] || [ "$global" != 1 ] ||
+            [ "$remark" != Redmi-VPN-ONLY ]; then printf ACL_INVALID; return; fi
+        ci_redmi_identity >/dev/null; rc=$?
+        case "$rc" in 0) ;; 1) printf ACL_INVALID; return ;; *) printf OBSERVATION_INVALID; return ;; esac
+        node="$(ci_get passwall2.acl_A2dNs.node)" || { printf OBSERVATION_INVALID; return; }
+        ci_node "$node"
+    }
+
+    ci_killswitch() {
+        local ip rules
+        ip="$(ci_redmi_identity)" || { printf OBSERVATION_INVALID; return; }
+        rules="$(timeout -k 1 3 nft list chain inet fw4 forward_lan 2>/dev/null | head -c 262145)" ||
+            { printf OBSERVATION_INVALID; return; }
+        [ -n "$rules" ] && [ "${#rules}" -lt 262144 ] ||
+            { printf OBSERVATION_INVALID; return; }
+        # Presence of the observed IPv4 reject rule, NOT evaluation of packet
+        # paths, ordering, IPv6, DNS leaks or identity against DHCP.
+        if printf '%s\n' "$rules" | awk -v ip="$ip" '
+            index($0, "comment \"!fw4: Redmi VPN Kill-Switch\"") {
+                sub(/ comment .*/, "")
+                src=0; reject=0
+                for(i=1;i+2<=NF;i++) {
+                    if($i=="ip" && $(i+1)=="saddr" && $(i+2)==ip) src=1
+                    if($i=="jump" && $(i+1)=="reject_to_wan") reject=1
+                }
+                if(src && reject) found=1
+            }
+            END {exit !found}'; then printf PASS; else printf KILLSWITCH_MISSING; fi
+    }
+
+    ci_emit() {
+        local state="$1" reason="$2" valid="$3" rc="$4"
+        if [ "$mode" = --json ]; then
+            printf '{"schema_version":1,"state":"%s","observation_valid":%s,"observation_only":true,"changes_applied":false,"reason":"%s","checks":{' "$state" "$valid" "$reason"
+            if [ "$valid" = true ]; then
+                printf '"main_binding":"%s","backup_pool":"%s","torrent_binding":"%s","redmi_binding":"%s","shunt_policy":"%s","ipv4_killswitch_presence":"%s"' \
+                    "$main_result" "$backup_result" "$torrent_result" "$redmi_result" "$shunt_result" "$kill_result"
+            fi
+            printf '}}\n'
+        else
+            printf 'config-check: %s (%s)\n' "$state" "$reason"
+            if [ "$valid" = true ]; then
+                printf 'MAIN: %s\nBACKUP: %s\nTORRENT: %s\nREDMI: %s\nSHUNT: %s\nIPv4 rule presence: %s\n' \
+                    "$main_result" "$backup_result" "$torrent_result" "$redmi_result" "$shunt_result" "$kill_result"
+            fi
+        fi
+        exit "$rc"
+    }
+
+    ci_pending
+    case "$?" in 0) ;; 1) ci_emit UNKNOWN UNCOMMITTED_CONFIG false 70 ;; *) ci_emit UNKNOWN OBSERVATION_INVALID false 70 ;; esac
+    before="$(ci_snapshot)" || ci_emit UNKNOWN OBSERVATION_INVALID false 70
+    main_result="$(ci_profile socks_P8ART 1082)"
+    backup_result="$(ci_backups)"
+    torrent_result="$(ci_profile socks_hLPwH 1081)"
+    redmi_result="$(ci_redmi)"
+    shunt_result="$(ci_shunt)"
+    kill_result="$(ci_killswitch)"
+    after="$(ci_snapshot)" || ci_emit UNKNOWN OBSERVATION_INVALID false 70
+    [ "$before" = "$after" ] || ci_emit UNKNOWN CONFIG_DRIFT false 70
+    ci_pending
+    case "$?" in 0) ;; 1) ci_emit UNKNOWN CONFIG_DRIFT false 70 ;; *) ci_emit UNKNOWN OBSERVATION_INVALID false 70 ;; esac
+    result=OK
+    for check in "$main_result" "$backup_result" "$torrent_result" "$redmi_result" "$shunt_result" "$kill_result"; do
+        case "$check" in
+            PASS) ;;
+            OBSERVATION_INVALID|'') result=UNKNOWN ;;
+            *) [ "$result" = UNKNOWN ] || result=INVALID ;;
+        esac
+    done
+    case "$result" in
+        OK) ci_emit OK CHECKS_PASSED true 0 ;;
+        INVALID) ci_emit INVALID INTEGRITY_VIOLATION true 1 ;;
+        *) ci_emit UNKNOWN INCOMPLETE_CHECKS true 70 ;;
+    esac
+)
