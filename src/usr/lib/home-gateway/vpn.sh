@@ -732,15 +732,16 @@ hg_config_check() (
             return
         fi
         if [ "$section" != nodes ]; then printf ROLE_MISMATCH; return; fi
-        address="$(ci_get "passwall2.$id.address")" || { printf OBSERVATION_INVALID; return; }
-        if [ "$address" = passwall2.github ]; then printf PLACEHOLDER_NODE; return; fi
         kind="$(ci_get "passwall2.$id.type")" || { printf OBSERVATION_INVALID; return; }
         proto="$(ci_get "passwall2.$id.protocol")" || { printf OBSERVATION_INVALID; return; }
         # The installed, audited role family is Xray/VLESS. Other families
         # are not certified by this validator; do not treat them as usable.
-        if [ "$kind" != Xray ] || [ "$proto" != vless ] || [ -z "$address" ]; then
+        if [ "$kind" != Xray ] || [ "$proto" != vless ]; then
             printf ROLE_MISMATCH; return
         fi
+        address="$(ci_get "passwall2.$id.address")" || { printf OBSERVATION_INVALID; return; }
+        if [ "$address" = passwall2.github ]; then printf PLACEHOLDER_NODE; return; fi
+        if [ -z "$address" ]; then printf ROLE_MISMATCH; return; fi
         printf PASS
     }
 
@@ -841,7 +842,7 @@ hg_config_check() (
             index($0, "comment \"!fw4: Redmi VPN Kill-Switch\"") {
                 sub(/ comment .*/, "")
                 src=0; reject=0
-                for(i=1;i+2<=NF;i++) {
+                for(i=1;i<=NF;i++) {
                     if($i=="ip" && $(i+1)=="saddr" && $(i+2)==ip) src=1
                     if($i=="jump" && $(i+1)=="reject_to_wan") reject=1
                 }

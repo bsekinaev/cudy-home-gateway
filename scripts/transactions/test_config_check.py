@@ -151,7 +151,8 @@ print("} }")
         self.data["passwall2.acl_A2dNs.node"] = "absent"
         self.check(1, "INVALID", "redmi_binding", "NODE_NOT_FOUND")
         self.data["passwall2.acl_A2dNs.node"] = "rulenode"
-        self.check(70, "UNKNOWN", "redmi_binding", "OBSERVATION_INVALID")
+        self.data["passwall2.rulenode.type"] = "Xray"
+        self.check(1, "INVALID", "redmi_binding", "ROLE_MISMATCH")
         self.data["passwall2.acl_A2dNs.node"] = "private_main"
         self.data["passwall2.private_main"] = "socks"
         self.check(1, "INVALID", "main_binding", "ROLE_MISMATCH")
