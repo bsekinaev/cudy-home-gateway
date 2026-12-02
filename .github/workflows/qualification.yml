@@ -1,0 +1,120 @@
+name: Qualify CUDY 1.0.0
+run-name: Qualification ${{ inputs.operation }} — ${{ inputs.commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Stage the archive, inspect changes on CUDY, or install for qualification
+        type: choice
+        options: [stage, plan, apply]
+        default: stage
+        required: true
+      commit:
+        description: Full SHA of the reviewed untagged main commit
+        type: string
+        required: true
+      runtime_tree:
+        description: Full Git tree ID of src in that commit
+        type: string
+        required: true
+      ci_run_id:
+        description: Successful main CI run for that exact commit
+        type: string
+        required: true
+      sha256:
+        description: Qualification archive SHA256 from the approved stage run (required for plan/apply)
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: cudy-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 25
+    env:
+      OPERATION: ${{ inputs.operation }}
+      CANDIDATE: ${{ inputs.commit }}
+      RUNTIME_TREE: ${{ inputs.runtime_tree }}
+      CI_RUN_ID: ${{ inputs.ci_run_id }}
+      PIN: ${{ inputs.sha256 }}
+      ALLOWED_REF: ${{ vars.CD_ALLOWED_REF || 'refs/heads/main' }}
+    steps:
+      - name: Require the reviewed main SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF" == "$ALLOWED_REF" ]]
+          [[ "$CANDIDATE" == "$GITHUB_SHA" && "$RUNTIME_TREE" =~ ^[0-9a-f]{40}$ ]]
+          case "$OPERATION" in
+            stage) [[ -z "$PIN" ]] ;;
+            plan|apply) [[ "$PIN" =~ ^[0-9a-f]{64}$ ]] ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rebuild exact qualification archive and verify before network access to CUDY
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$CANDIDATE" ]]
+          args=(--archive qualification.tar --commit "$CANDIDATE" --runtime-tree "$RUNTIME_TREE")
+          python3 scripts/release/qualification.py stage "${args[@]}" --ci-run-id "$CI_RUN_ID"
+          if [[ "$OPERATION" == stage ]]; then
+            sha256sum qualification.tar > qualification.tar.sha256
+            read -r PIN _ < qualification.tar.sha256
+          fi
+          python3 scripts/release/qualification.py verify "${args[@]}" --sha256 "$PIN"
+          printf 'Qualification commit `%s`, src `%s`, SHA256 `%s`, CI run `%s`\n' \
+            "$CANDIDATE" "$RUNTIME_TREE" "$PIN" "$CI_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+      - name: Store qualification archive for acceptance
+        if: inputs.operation == 'stage'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cudy-qualification-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            qualification.tar
+            qualification.tar.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Join the deployment tailnet
+        if: inputs.operation == 'plan' || inputs.operation == 'apply'
+        uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd
+        with:
+          oauth-client-id: ${{ secrets.TS_CD_CLIENT_ID }}
+          audience: ${{ secrets.TS_CD_AUDIENCE }}
+          tags: tag:cd
+          version: 1.94.2
+          ping: 100.84.35.92
+      - name: Send verified files to the existing receiver
+        if: inputs.operation == 'plan' || inputs.operation == 'apply'
+        env:
+          DEPLOY_KEY: ${{ secrets.CUDY_CD_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.CUDY_CD_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          keys=$(mktemp -d "$RUNNER_TEMP/cudy-qualify.XXXXXXXX")
+          trap 'rm -rf -- "$keys"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$keys/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$keys/known_hosts"
+          unset DEPLOY_KEY KNOWN_HOSTS
+          ssh-keygen -y -P '' -f "$keys/key" >/dev/null
+          ssh-keygen -F '[100.84.35.92]:2223' -f "$keys/known_hosts" >/dev/null
+          python3 scripts/release/qualification.py "$OPERATION" --archive qualification.tar \
+            --commit "$CANDIDATE" --runtime-tree "$RUNTIME_TREE" --sha256 "$PIN" \
+            --key "$keys/key" --known-hosts "$keys/known_hosts"

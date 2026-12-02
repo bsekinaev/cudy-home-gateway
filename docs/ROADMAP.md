@@ -1,5 +1,115 @@
 # План релизов
 
+## Дополнение владельца — 01.12.2026: Incident Recovery & Reliability Engineering
+
+**Статус:** восстановление сети подтверждено владельцем; инженерные исправления
+запланированы, не реализованы и не приняты. Рабочий production не менять без
+отдельного разрешения. Это дополнение к [WORK MASTER #7](https://github.com/bsekinaev/cudy-home-gateway/issues/7)
+и HG-100–105, а не замена прежнего плана. HGREL — идентификаторы требований,
+не отдельные GitHub Issues.
+
+### RCA и границы доказательств
+
+- При отказе настроенных VPN-кандидатов прямой WAN был доступен; отключение MAIN
+  вернуло прямой интернет. Повторные проверки резервов наблюдались, но инициаторы
+  всех перезапусков не установлены.
+- После импорта подписки появились рабочие кандидаты, были потеряны привязки и
+  список резервов; REDMI получил `examplenode`. Это отдельный доказанный дефект
+  обновления, а не доказанная первопричина первоначального отказа.
+- Статус Torrent OK расходился с результатом HTTPS через live SOCKS. vtest
+  корректно отказался рекомендовать переключение при противоречивых данных.
+- Владелец восстановил MAIN, Torrent, REDMI и два резерва посредством UCI
+  и контролируемого перезапуска, сохранив shunt и IPv4 Kill-Switch.
+  Затем 18/18 HTTPS-проверок MAIN/Torrent успешны; владелец подтвердил
+  восстановление интернета. Tailscale восстановил DERP; Telegram API доступен,
+  но доставка ботом и внешний клиент Tailscale требуют отдельной приёмки.
+- Присутствие IPv4 Kill-Switch и счётчики перехвата не доказывают отсутствие
+  IPv6/DNS-утечек. Первоначальный триггер (включая гипотезу устаревшей подписки)
+  и причина всех перезапусков остаются открытыми.
+- Приватные raw RCA, backup, идентификаторы подключения, IP и секреты
+  не публиковать. В evidence index включать только обезличенные доказательства.
+
+### Сквозной backlog и привязка к существующим задачам
+
+| ID | Приоритет | Родитель | Требование / критерий приёмки |
+|---|---|---|---|
+| HGREL-001 | P0 | #45, #48 | Read-only аудит фактического HEAD, runtime, внешних writers, UCI, cron/procd и двух ноябрьских/декабрьского RCA; проверенный приватный post-recovery backup, карта владельцев и раздельные факты/гипотезы. |
+| HGREL-002 | P0 | #46, #47 | Config Integrity Validator: ссылки существуют, активная роль не использует Example, резервный пул и shunt/ACL валидны; выявление drift, никаких самостоятельных writes из валидатора. |
+| HGREL-003 | P0 | #46 | Safe Subscription Update: скачать, stage, сопоставить роли, проверить кандидатов, apply, verify, commit/rollback; пустая/повреждённая подписка и отсутствие годных замен не меняют production; защита штатного LuCI/cron пути или явное ограничение unsupported writers. |
+| HGREL-004 | P0 | #46 | Node Registry: стабильное сопоставление по параметрам подключения и подписке, не по UCI-ID/имени; ролевые пулы MAIN, REDMI, Torrent; неоднозначность требует retest; специализированные ноды не назначаются MAIN автоматически. |
+| HGREL-005 | P0 | #48 | End-to-End Health Core: отдельно process/socket/transport/DNS/HTTPS/capability/client, freshness и scope; WAN probe реально direct, SOCKS probe реально через нужный порт; UNKNOWN при отсутствии client evidence. |
+| HGREL-006 | P0 | #46 | Recovery Coordinator: единый writer, lock/fence, проверка drift, идемпотентность, журнал, crash recovery; аудит native PassWall2 failover и vtest, отключение конкурента только после проверки заменяющего механизма. |
+| HGREL-007 | P0 | #46 | Circuit Breaker: bounded attempts, cooldown, hysteresis, отдельный WAN failure; exhausted pool не вызывает restart storm, не ослабляет policy. |
+| HGREL-008 | P0 | #46, #47 | REDMI VPN-ONLY: независимая health/recovery роль, проверенный резерв, fail-closed IPv4/IPv6/DNS даже при restart/reboot/drift; отдельный client acceptance; не менять другие ACL. |
+| HGREL-009 | P1 | #46, #50 | vtest: ролевые рейтинги, история, временный vs live evidence, bounded process ownership; сохранять guard против несогласованных результатов; не разрешать самостоятельную смену MAIN. |
+| HGREL-010 | P1 | #47, #48 | DNS: различать DNS/transport failure, проверить REDMI DNS path и утечки; не ослаблять защиту для восстановления. |
+| HGREL-011 | P1 | #48 | Tailscale: control plane, DERP, реальный remote client; восстановление после restart, не выдавать process за доступность. |
+| HGREL-012 | P1 | #48 | Telegram: проверка реальной доставки и bot poller, retry/backoff, без утечки токенов. |
+| HGREL-013 | P1 | #48, #50 | Incident Journal: correlation ID, инициатор, причины, действия, результат, bounded rotation/flash budget. |
+| HGREL-014 | P1 (интеграция) | #52 | SIGNUM: внешний heartbeat и события, dedup/recovery; существующий P0 gate HG-105 сохраняется; локальное ядро автономно, внешний сервис opt-in. |
+| HGREL-015 | P2 | #50 | LuCI diagnostic panel — отложенное предложение, требует отдельного решения владельца; действующий Telegram-first/no Web UI сохраняется. |
+| HGREL-016 | P2 | #50 | История доступности и качества, долгосрочная статистика; не блокирует 1.0. |
+
+### Порядок реализации и ограничения
+
+0. HGREL-001: production freeze, baseline, аудит кода и writers; сверить #40,
+   #45–52 и существующие MAIN transactions, не дублировать готовый код.
+1. HGREL-002/004: валидатор и реестр; модели политик и private snapshots.
+2. HGREL-005: health/evidence в observe-only, без writes.
+3. HGREL-006/007/008: координация, bounded recovery и REDMI fail-closed;
+   сначала изолированный стенд, затем owner-approved opt-in.
+4. HGREL-003: staging subscription transaction на проверенном механизме
+   конфигурационных транзакций (не путать с deployment HGDEPLOY2).
+5. HGREL-009–013: обязательная проверка safety/evidence для 1.0; расширения
+   Operational Intelligence после 1.0 по HG-110.
+6. HGREL-014: совместимый контракт с [SIGNUM](https://github.com/bsekinaev/SIGNUM)
+   по #52, внешний heartbeat timeout, аутентификация, повторная доставка;
+   отсутствие heartbeat само по себе не устанавливает причину сбоя.
+7. #49: точный candidate, CI/review/LAB/VM, owner-approved LIVE, soak,
+   release notes и только затем stable tag. HGREL-015/016 не блокируют 1.0.
+
+Сохраняются предыдущие milestones и owner gates. Автоматический recovery
+не может стать SPOF data plane. При отказе WAN не перебирать VPN.
+При исчерпании пула: прямые разрешённые маршруты остаются direct,
+PROXY_ALWAYS и REDMI не переходят на прямой WAN, доступ к локальному
+management сохраняется. Политику TORRENT_FALLBACK отдельно сверить с владельцем,
+не менять автоматически. Backup/rollback не считаются успешным восстановлением,
+если прежние серверы недоступны; требуется post-check.
+Никакой autonomous mutation до отдельного owner approval; опасные LIVE
+fault injection, reboot, sysupgrade и изменения firewall/UCI требуют разрешения.
+Секреты и private config не публикуются, ресурсы RAM/CPU/flash ограничены.
+
+### Регрессионная матрица (30 предложенных сценариев)
+
+| Группа | Сценарии |
+|---|---|
+| Конфигурация (8) | Пустая/повреждённая подписка; удаление MAIN; удаление всех backup; удаление REDMI; назначение Example; смена UCI-ID; неуспешный apply/rollback. |
+| Recovery (9) | Отказ одной MAIN; отказ всего пула; только Torrent; только REDMI; падение Xray; порт открыт, HTTPS fail; WAN down; intermittent timeout; concurrent writers. |
+| Security (6) | REDMI без VPN; Kill-Switch при restart; IPv6 leak; DNS leak; изменение IP REDMI; reboot при отказе VPN. |
+| Transactions/services (7) | Crash Apply; crash Verify; повтор незавершённой транзакции; Tailscale recovery; Telegram recovery; SIGNUM unavailable; heartbeat missing. |
+
+Сначала автоматизированные/unit/integration/fault-injection тесты в изоляции,
+далее проверенный release kit через HGDEPLOY2 и отдельная LIVE-приёмка владельца.
+Проверять независимый доступ LAN, ограничивать disruption, хранить private
+backup и выполнять bounded rollback при нарушении gates.
+
+### Дополнительные release gates и предварительные SLO
+
+- HGREL P0 приняты; существующие gates #45–49 и #52 не ослаблены.
+- Цели при наличии доступного резерва: detection до 60 с; MAIN/REDMI recovery
+  до 120 с; значения калибровать на физическом TR3000, не выдавать за измерения.
+- Стартовая модель для LAB: lightweight probe 15 с, 3 последовательных отказа,
+  до 2 recovery attempts за цикл, cooldown 10 мин; не production defaults.
+- Ноль назначений Example, неконтролируемых конкурирующих изменений,
+  нарушений защищённой политики и обнаруженных утечек в тестовых сценариях;
+  100% critical acceptance PASS, 7 суток наблюдения перед stable.
+- Документировать commit/tree, CI/VM/LAB/LIVE scope, owner approval, rollback
+  evidence; сохранять различие IMPLEMENTED / CI PASS / LIVE PASS / BLOCKED.
+- Текущий статус плана: APPROVED_SCOPE / IMPLEMENTATION_PENDING.
+  Следующая задача: HGREL-001, read-only аудит и фиксация рабочего baseline.
+
+---
+
 ## Актуальная программа после ответов владельца
 
 Актуализация 24.11.2026: мониторинг `1fc822c` установлен, команды Telegram

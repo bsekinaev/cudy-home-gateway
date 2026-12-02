@@ -67,7 +67,7 @@ gateway history day
 
 В rc.2 основным VPN управляет PassWall2. Для стабильного выпуска 1.0 остаётся испытать автоматическое переключение Home Gateway и откат при потере связи с домашней сетью на физическом роутере.
 
-[Архитектура](docs/ARCHITECTURE.md) · [Приёмка](docs/ACCEPTANCE.md) · [Работа с MAIN](docs/MAIN_TRANSACTIONS.md) · [Участие в проекте](CONTRIBUTING.md)
+[Руководство к выпуску 1.0](docs/RELEASE_1_0.md) · [Архитектура](docs/ARCHITECTURE.md) · [Приёмка](docs/ACCEPTANCE.md) · [Работа с MAIN](docs/MAIN_TRANSACTIONS.md) · [Участие в проекте](CONTRIBUTING.md)
 
 ## Лицензия
 

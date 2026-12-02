@@ -619,7 +619,9 @@ function load_history() {
 }
 function valid_sample(c, e) {
     let s = c?.sample;
-    return e?.schema_version == 1 && type(e?.boot_id) == 'string' &&
+    // Older v1 test/consumer envelopes may omit valid; an explicit false
+    // must never admit a contradictory individually valid sample.
+    return e?.schema_version == 1 && e?.valid !== false && type(e?.boot_id) == 'string' &&
         type(e?.context) == 'string' && type(e?.finished_uptime) == 'int' &&
         s?.valid == true && type(s?.id) == 'string' && length(s.id) > 0 &&
         s?.boot_id == e.boot_id && s?.context == e.context &&
@@ -1122,6 +1124,83 @@ function valid_rank_receipt(input, now) {
         receipt.finished_at >= receipt.started_at && receipt.finished_at <= now;
 }
 
+function auto_uuid(value) {
+    return type(value) == 'string' &&
+        match(value, /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/) != null;
+}
+
+function auto_node(value) {
+    return type(value) == 'string' && match(value, /^[A-Za-z0-9_]{1,64}$/) != null;
+}
+
+function auto_episode(value) {
+    return type(value) == 'string' && match(value, /^main-[0-9]{1,160}$/) != null;
+}
+
+function valid_auto_ledger(ledger) {
+    if (ledger?.schema_version !== 1 || !('episode_id' in ledger) || !('last_attempt' in ledger) ||
+        type(ledger.attempted) != 'array' || length(ledger.attempted) > 3)
+        return false;
+    if (!length(ledger.attempted))
+        return ledger.episode_id == null && ledger.last_attempt == null;
+    if (!auto_episode(ledger.episode_id) || !auto_uuid(ledger.last_attempt?.boot_id) ||
+        type(ledger.last_attempt.uptime) != 'int' || ledger.last_attempt.uptime < 0)
+        return false;
+    let seen = [];
+    for (let node in ledger.attempted) {
+        if (!auto_node(node) || index(seen, node) >= 0) return false;
+        push(seen, node);
+    }
+    return true;
+}
+
+function auto_evidence_reason(input) {
+    if (type(input.observations) != 'array' || length(input.observations) != 3)
+        return 'missing_observations';
+    let previous;
+    for (let observation in input.observations) {
+        let scope = observation?.observation;
+        if (observation?.schema_version !== 1 || scope?.schema_version !== 1 || scope?.valid !== true ||
+            scope.boot_id != input.boot_id || scope.context != input.context || !auto_uuid(scope.incarnation) ||
+            type(scope.sequence) != 'int' || scope.sequence < 1 ||
+            type(scope.started_uptime) != 'int' || scope.started_uptime < 0 ||
+            type(scope.finished_uptime) != 'int' || scope.finished_uptime < scope.started_uptime ||
+            scope.finished_uptime - scope.started_uptime > 35 || scope.finished_uptime > input.now_uptime ||
+            scope.finished_uptime < input.incident.opened_uptime || input.now_uptime - scope.finished_uptime > 120)
+            return 'invalid_observation';
+        if (previous && (previous.incarnation != scope.incarnation || previous.sequence + 1 != scope.sequence ||
+            previous.finished_uptime > scope.started_uptime || previous.finished_uptime >= scope.finished_uptime))
+            return 'discontinuous_observations';
+        previous = scope;
+        for (let name in ['wan', 'main']) {
+            let c = observation.components?.[name];
+            let sample = c?.sample;
+            if (!valid_sample(c, scope) || sample.valid !== true || sample.source != 'live_probe' ||
+                sample.id != `${scope.boot_id}:${scope.incarnation}:${scope.sequence}:${name}` ||
+                sample.checked_uptime != scope.finished_uptime || sample.expires_uptime < input.now_uptime)
+                return 'stale_or_unbound_sample';
+        }
+        let wan = observation.external_evidence?.direct_egress;
+        let main = observation.external_evidence?.main_egress;
+        for (let probe in [wan, main]) {
+            if (probe?.source != 'live_probe' || probe?.freshness != 'live' ||
+                type(probe.checked_at) != 'int' || probe.checked_at <= 0 ||
+                type(probe.age_seconds) != 'int' || probe.age_seconds < 0 || probe.age_seconds > 120 ||
+                type(probe.probe_attempts) != 'int' || probe.probe_attempts < 1 || probe.probe_attempts > 2 ||
+                probe.secondary_attempted !== (probe.probe_attempts == 2))
+                return 'incomplete_egress_evidence';
+        }
+        if (observation.components.wan.state != 'OK' || wan.state != 'OK')
+            return 'wan_unavailable';
+        if (observation.components.main.state == 'OK' || main.state == 'OK')
+            return 'main_usable';
+        if (index(['DEGRADED', 'DOWN'], observation.components.main.state) < 0 ||
+            index(['UNKNOWN', 'DOWN'], main.state) < 0 || main.probe_attempts != 2)
+            return 'main_failure_unconfirmed';
+    }
+    return null;
+}
+
 function recovery_order(input, now) {
     let allowed = input?.allowed;
     if (input?.schema_version != 1 || type(allowed) != 'array' || length(allowed) > 32)
@@ -1159,6 +1238,58 @@ function recovery_order(input, now) {
         if (index(ranked, id) < 0)
             push(ranked, id);
     return { schema_version: 1, source: 'vtest', order: ranked };
+}
+
+// This proposes a live candidate probe. Only the caller under the writer lock
+// may durably reserve it; the resulting candidate still needs transaction preflight.
+function main_auto_policy(input) {
+    let result = { schema_version: 1, decision: 'HOLD', reason: 'invalid_request',
+        candidate: null, source: null, reservation: null, changes_applied: false };
+    if (input?.schema_version !== 1 || type(input?.enabled) != 'bool') return result;
+    if (!input.enabled) { result.reason = 'disabled'; return result; }
+    if (input.owner !== 'exclusive') { result.reason = 'ownership_unconfirmed'; return result; }
+    if (!auto_uuid(input.boot_id) || type(input.context) != 'string' || match(input.context, /^[a-f0-9]{64}$/) == null ||
+        type(input.now_uptime) != 'int' || input.now_uptime < 0 || type(input.now_epoch) != 'int' ||
+        input.now_epoch < 0 || !auto_node(input.active) || type(input.allowed) != 'array' ||
+        !length(input.allowed) || length(input.allowed) > 3) return result;
+    let incident = input.incident;
+    if (incident?.component != 'main' || !auto_episode(incident.incident_id) ||
+        index(['DEGRADED','DOWN'], incident.state) < 0 || incident.opened_boot_id != input.boot_id ||
+        incident.opened_context != input.context || type(incident.opened_uptime) != 'int' ||
+        incident.opened_uptime < 0 || incident.opened_uptime > input.now_uptime) {
+        result.reason = 'incident_unconfirmed'; return result;
+    }
+    let ledger = input.ledger;
+    if (!valid_auto_ledger(ledger)) { result.reason = 'invalid_ledger'; return result; }
+    let reason = auto_evidence_reason(input);
+    if (reason) { result.reason = reason; return result; }
+    let last = ledger.last_attempt;
+    if (last != null) {
+        // On a different boot, current uptime is a lower bound on elapsed time.
+        // A wall clock correction cannot shorten this interval.
+        let elapsed = last.boot_id == input.boot_id ? input.now_uptime - last.uptime : input.now_uptime;
+        if (elapsed < 900) { result.reason = elapsed < 0 ? 'invalid_ledger' : 'cooldown'; return result; }
+    }
+    let attempts = ledger.episode_id == incident.incident_id ? slice(ledger.attempted) : [];
+    if (length(attempts) == 3) { result.reason = 'attempt_limit'; return result; }
+    let ranked = recovery_order({
+        schema_version: 1, allowed: input.allowed, context: input.context, report: input.report,
+        expected: input.expected?.boot_id == input.boot_id ? input.expected : null
+    }, input.now_epoch);
+    if (ranked == null) return result;
+    for (let node in ranked.order) {
+        if (node == input.active || index(attempts, node) >= 0) continue;
+        push(attempts, node);
+        result.decision = 'PROBE_CANDIDATE';
+        result.reason = 'confirmed_main_failure';
+        result.source = ranked.source;
+        result.candidate = node;
+        result.reservation = { schema_version: 1, episode_id: incident.incident_id, attempted: attempts,
+            last_attempt: {boot_id: input.boot_id, uptime: input.now_uptime} };
+        return result;
+    }
+    result.reason = 'no_untried_candidate';
+    return result;
 }
 
 function validate_lan_review(input) {
@@ -1452,7 +1583,49 @@ function advance_main_fixture(mode, path, current, snapshot, candidate) {
     return 0;
 }
 
-function main_intent(mode) {
+function lan_window(current) {
+    let boot = trim(fs.readfile('/proc/sys/kernel/random/boot_id') ?? '');
+    let now = int(split(trim(fs.readfile('/proc/uptime') ?? ''), ' ')[0]);
+    if (current?.phase != 'APPLIED' || current.boot_id !== boot ||
+        type(current.token) != 'string' || !match(current.token, /^[0-9a-f]{32}$/) ||
+        type(current.apply_uptime) != 'int' || type(current.deadline_uptime) != 'int' ||
+        current.deadline_uptime <= current.apply_uptime || now < current.apply_uptime ||
+        now >= current.deadline_uptime)
+        return null;
+    return now;
+}
+
+function main_lan_witness(mode, path, current, receipt) {
+    let now = lan_window(current);
+    let config = getenv('HG_MAIN_CONFIG_FILE') || '/etc/config/passwall2';
+    if (now == null || ARGV[2] !== current.id || !main_snapshot_matches(config, current.candidate_sha256))
+        return 75;
+    if (mode == 'challenge') {
+        printf('%J\n', { schema_version: 2, transaction_id: current.id, phase: 'VERIFYING',
+            token: current.token, boot_id: current.boot_id, issued_uptime: now, deadline_uptime: current.deadline_uptime });
+        return 0;
+    }
+    if (receipt?.schema_version !== 2 || receipt.transaction_id !== current.id ||
+        receipt.boot_id !== current.boot_id || receipt.token !== current.token ||
+        type(receipt.checks) != 'array' || length(receipt.checks) != 2)
+        return 2;
+    let targets = [ 'https://www.google.com/generate_204', 'https://cp.cloudflare.com/' ];
+    for (let i = 0; i < length(targets); i++) {
+        let probe = receipt.checks[i];
+        if (probe?.Target !== targets[i] || probe.HTTP !== '204' ||
+            probe.CurlExit !== 0 || probe.Passed !== true)
+            return 2;
+    }
+    let check = run_gateway([ 'main-transaction', 'verify-runtime', current.candidate ]);
+    if (check.code != 0 || lan_window(current) == null || !main_snapshot_matches(config, current.candidate_sha256))
+        return 75;
+    if (!persist_main_fixture_phase(path, current, 'COMMITTED'))
+        return 70;
+    printf('%J\n', { schema_version: 2, transaction_id: current.id, phase: 'COMMITTED' });
+    return 0;
+}
+
+function main_intent(mode, receipt) {
     if (fs.lstat(STATE_DIR)?.type != 'directory')
         return 70;
     let path = STATE_DIR + '/main-intent.json';
@@ -1482,6 +1655,10 @@ function main_intent(mode) {
          (type(current.candidate_sha256) != 'string' || match(current.candidate_sha256, /^[a-f0-9]{64}$/) == null ||
           !main_snapshot_matches(staged_path, current.candidate_sha256))))) {
         rc = 70;
+    } else if (mode == 'challenge' || mode == 'confirm') {
+        rc = main_lan_witness(mode, path, current, receipt);
+        lock.close();
+        return rc;
     } else if (mode == 'cancel') {
         if (current == null || ARGV[2] != current.id ||
             index([ 'PREPARED', 'CANCELLED' ], current.phase) < 0)
@@ -1589,6 +1766,18 @@ case 'transaction-prepare':
 case 'transaction-cancel':
     rc = main_intent('cancel');
     break;
+case 'transaction-challenge':
+    rc = main_intent('challenge');
+    break;
+case 'transaction-confirm':
+    // Read the complete small receipt before acquiring the shared journal lock.
+    let raw_witness = fs.stdin.read(4097);
+    let witness;
+    if (type(raw_witness) == 'string' && length(raw_witness) <= 4096) {
+        try { witness = json(raw_witness); } catch (err) {}
+    }
+    rc = type(witness) == 'object' ? main_intent('confirm', witness) : 2;
+    break;
 case 'transaction-intent':
     rc = main_intent('prepare');
     break;
@@ -1632,6 +1821,15 @@ case 'lan-review':
     let accepted = validate_lan_review(lan);
     printf('%J\n', { schema_version: 1, accepted });
     rc = accepted ? 0 : 2;
+    break;
+case 'auto-policy':
+    let policy_raw = fs.stdin.read(65537);
+    let policy_input;
+    if (type(policy_raw) == 'string' && length(policy_raw) <= 65536) {
+        try { policy_input = json(policy_raw); } catch (err) {}
+    }
+    printf('%J\n', main_auto_policy(policy_input));
+    rc = 0;
     break;
 case 'recovery-order':
     let input;
