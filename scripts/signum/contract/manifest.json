@@ -1,0 +1,7 @@
+{
+  "source_commit": "bd3bbe8b9a94a587946a2ae48c7a6fea26751ed7",
+  "sha256": {
+    "heartbeat.schema.json": "9575bfcbd3ee11d07eb06c923bc87f7029e7c7c1ec3a88dac693691d39eb0b0f",
+    "fixtures/valid/heartbeat.json": "9b08f97f92ea0dc1e616a968b15541ebd6e39d16ec7d28180929a95c010816b3"
+  }
+}
