@@ -36,6 +36,7 @@ CUDY Home Gateway
   gateway notifications configure mute SECONDS
   gateway notifications configure category COMPONENT on|off
   gateway vtest [--json]   Проверить наличие и fingerprint внешнего vtest
+  gateway config-check [--json]  Read-only проверка целостности VPN-конфигурации
   gateway recovery-scan     Проверить настроенные резервы MAIN
   gateway candidate-check NODE  Проверить настроенный резерв через отдельный SOCKS
   gateway recovery-history  Показать решения наблюдения MAIN
@@ -130,6 +131,23 @@ main() {
                 hg_error 'использование: gateway vtest [--json]'
                 return "$HG_EXIT_USAGE"
             fi
+            ;;
+        config-check)
+            [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = '--json' ]; } ||
+                return "$HG_EXIT_USAGE"
+            config_rc=0
+            timeout -k 2 45 busybox ash -c '. "$1" || exit 71; hg_config_check "$2"' \
+                config-check "${HG_LIBDIR}/vpn.sh" "${2:-text}" 2>/dev/null || config_rc=$?
+            case "$config_rc" in
+                0|1|70) return "$config_rc" ;;
+                *)
+                    if [ "${2:-}" = '--json' ]; then
+                        printf '{"schema_version":1,"state":"UNKNOWN","observation_valid":false,"observation_only":true,"changes_applied":false,"reason":"OBSERVATION_INVALID","checks":{}}\n'
+                    else
+                        printf 'config-check: UNKNOWN (OBSERVATION_INVALID)\n'
+                    fi
+                    return "$HG_EXIT_SOFTWARE" ;;
+            esac
             ;;
         recovery-scan)
             [ "$#" -eq 1 ] || return "$HG_EXIT_USAGE"
