@@ -2,6 +2,45 @@
 
 **Подготовка к выпуску. Последняя проверенная установка на CUDY — 1.0.0-rc.2.**
 
+## Кандидат 1.0.0-rc.3 — reliability integration
+
+Кандидат в [PR #56](https://github.com/bsekinaev/cudy-home-gateway/pull/56)
+объединяет #40, #53, #54 и #55. Исходная интеграция
+`753418da8e25830bec1f8b59aa50780ab89eab56` прошла
+[CI 18/18](https://github.com/bsekinaev/cudy-home-gateway/actions/runs/46862055186).
+Повышение HG_VERSION создаёт новый runtime tree; прежний CI не является
+приёмкой новой версии. Требуются повторный CI и review точного HEAD.
+
+- Config Integrity: read-only `gateway config-check [--json]`, проверка
+  настроенных ролей, резервов, shunt и наличия IPv4 reject rule; не leak test.
+- Health Evidence: недействительный общий снимок даёт UNKNOWN, причина
+  отклонения и запрет недостоверных голосов Incident Engine.
+- MAIN transaction/LAN witness и bounded-switch остаются в пределах
+  существующих контрактов; офлайн-проекция vendor script не установлена.
+- Исторические Owner Monitor/WAN VM jobs закреплены на прежних SHA;
+  они не доказывают установку rc.3 по этим старым delivery scopes.
+
+Owner-supplied preflight 02.12.2026 15:10 MSK: последняя квитанция
+`b1d9867df53048035d7c7d23389dbe572fc69fcc` имеет тот же runtime tree,
+что main `01ea79c521142f569f3badfa31e377b4154c52fb`;
+migration/receipt COMMITTED, active/lock отсутствуют, migration admission
+ADMITTED, три receiver SHA256 совпали с Git, listener 2223 присутствует.
+[Свидетельство](https://github.com/bsekinaev/cudy-home-gateway/pull/56#issuecomment-7344976958).
+Это локальная проверка, не external CD admission.
+
+После exact-head CI/review и разрешения владельца интегрировать в доверенную
+ветку, получить успешный CI push/workflow_dispatch для точного коммита и
+использовать существующий Deploy CUDY workflow: plan, затем отдельно
+разрешённые apply/status и независимая LIVE-проверка. PR-артефакты не подходят
+для CD. Перед apply повторить локальный baseline/admission, сохранить
+доверенный LAN SSH, приватный snapshot и проверяемый rollback anchor.
+Проверить manifest 20/20, версию, config-check, health, LAN HTTPS, MAIN/Torrent,
+физический REDMI и Telegram. При нарушении preflight или post-check остановиться
+и использовать штатный recovery/rollback после проверки фазы операции.
+Никакого автоматического apply, повторной миграции или расширения старых
+owner scopes. Не менять stable acceptance ledger и не создавать stable tag.
+
+
 | Ситуация | Что открыть |
 | --- | --- |
 | Пропал интернет | Статус Telegram или `gateway health --json` по локальному SSH |
