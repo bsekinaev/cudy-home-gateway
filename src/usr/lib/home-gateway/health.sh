@@ -188,44 +188,82 @@ hg_health_count_state() {
 hg_health_config_fingerprint() (
     hg_cfg="${HG_MONITOR_CONFIG_DIR:-/etc/config}"
     hg_generated="${HG_MONITOR_GENERATED_DIR:-/tmp/etc/passwall2}"
-    {
+    # Preserve the prior digest on success; a failed per-file hash must not
+    # disappear from the aggregate and accidentally become valid evidence.
+    hg_lines="$(
         for hg_file in "$hg_cfg/network" "$hg_cfg/passwall2" "$hg_generated"/*.json; do
             if [ -f "$hg_file" ] && [ ! -L "$hg_file" ]; then
-                sha256sum "$hg_file" 2>/dev/null | awk '{print $1}'
+                hg_sum="$(sha256sum "$hg_file" 2>/dev/null)" || exit 1
+                hg_sum="${hg_sum%% *}"
+                hg_health_digest_valid "$hg_sum" || exit 1
+                printf '%s\n' "$hg_sum"
             else
                 printf 'missing\n'
             fi
         done
-    } | sha256sum | awk '{print $1}'
+    )" || exit 1
+    hg_sum="$(printf '%s\n' "$hg_lines" | sha256sum)" || exit 1
+    hg_sum="${hg_sum%% *}"
+    hg_health_digest_valid "$hg_sum" || exit 1
+    printf '%s\n' "$hg_sum"
 )
+
+hg_health_digest_valid() {
+    [ "${#1}" -eq 64 ] || return 1
+    case "$1" in *[!a-f0-9]*) return 1 ;; esac
+}
 
 hg_health_observation_begin() {
     HG_OBS_BOOT="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
     HG_OBS_INCARNATION="${HG_MONITOR_INCARNATION:-$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)}"
     HG_OBS_SEQUENCE="${HG_MONITOR_SEQUENCE:-1}"
-    case "$HG_OBS_SEQUENCE" in ''|*[!0-9]*) HG_OBS_SEQUENCE=0 ;; esac
-    HG_OBS_START="$(awk '{print int($1)}' /proc/uptime)"
-    HG_OBS_CONFIG_BEFORE="$(hg_health_config_fingerprint)"
+    case "$HG_OBS_SEQUENCE" in ''|*[!0-9]*|0*) HG_OBS_SEQUENCE=0 ;; esac
+    [ "${#HG_OBS_SEQUENCE}" -le 12 ] || HG_OBS_SEQUENCE=0
+    HG_OBS_START="$(awk '{print int($1)}' /proc/uptime 2>/dev/null || true)"
+    HG_OBS_CONFIG_BEFORE="$(hg_health_config_fingerprint)" || HG_OBS_CONFIG_BEFORE=''
+}
+
+hg_health_observation_invalidate() {
+    # Stable first-failure reason, not a claim about the root cause of an outage.
+    if [ "$HG_OBS_VALID" = true ]; then
+        HG_OBS_VALID=false
+        HG_OBS_REASON="$1"
+    fi
 }
 
 hg_health_observation_finish() {
-    HG_OBS_FINISH="$(awk '{print int($1)}' /proc/uptime)"
-    HG_OBS_CONFIG_AFTER="$(hg_health_config_fingerprint)"
+    HG_OBS_FINISH="$(awk '{print int($1)}' /proc/uptime 2>/dev/null || true)"
+    HG_OBS_CONFIG_AFTER="$(hg_health_config_fingerprint)" || HG_OBS_CONFIG_AFTER=''
     HG_OBS_VALID=true
-    [ "$HG_OBS_CONFIG_BEFORE" = "$HG_OBS_CONFIG_AFTER" ] || HG_OBS_VALID=false
-    [ "$HG_OBS_FINISH" -ge "$HG_OBS_START" ] &&
-        [ "$((HG_OBS_FINISH - HG_OBS_START))" -le 35 ] || HG_OBS_VALID=false
-    case "$HG_OBS_BOOT:$HG_OBS_INCARNATION" in *[!a-fA-F0-9:-]*|:*) HG_OBS_VALID=false ;; esac
-    [ "${#HG_OBS_BOOT}" -eq 36 ] && [ "${#HG_OBS_INCARNATION}" -eq 36 ] || HG_OBS_VALID=false
+    HG_OBS_REASON=ok
+    if ! hg_health_digest_valid "$HG_OBS_CONFIG_BEFORE" ||
+       ! hg_health_digest_valid "$HG_OBS_CONFIG_AFTER"; then
+        hg_health_observation_invalidate fingerprint_unavailable
+    elif [ "$HG_OBS_CONFIG_BEFORE" != "$HG_OBS_CONFIG_AFTER" ]; then
+        hg_health_observation_invalidate config_drift
+    fi
+    case "$HG_OBS_START" in ''|*[!0-9]*|0[0-9]*) hg_health_observation_invalidate uptime_invalid; HG_OBS_START=0 ;; esac
+    case "$HG_OBS_FINISH" in ''|*[!0-9]*|0[0-9]*) hg_health_observation_invalidate uptime_invalid; HG_OBS_FINISH=0 ;; esac
+    if [ "${#HG_OBS_START}" -gt 12 ] || [ "${#HG_OBS_FINISH}" -gt 12 ]; then
+        hg_health_observation_invalidate uptime_invalid
+        HG_OBS_START=0; HG_OBS_FINISH=0
+    fi
+    if [ "$HG_OBS_FINISH" -lt "$HG_OBS_START" ]; then
+        hg_health_observation_invalidate uptime_regressed
+    elif [ "$((HG_OBS_FINISH - HG_OBS_START))" -gt 35 ]; then
+        hg_health_observation_invalidate observation_timeout
+    fi
+    case "$HG_OBS_BOOT:$HG_OBS_INCARNATION" in *[!a-fA-F0-9:-]*|:*) hg_health_observation_invalidate identity_invalid ;; esac
+    if [ "${#HG_OBS_BOOT}" -ne 36 ] || [ "${#HG_OBS_INCARNATION}" -ne 36 ] || [ "$HG_OBS_SEQUENCE" = 0 ]; then
+        hg_health_observation_invalidate identity_invalid
+    fi
     # Address and route identify the connection, not the public egress IP or uptime.
     HG_OBS_CONTEXT="$(printf '%s\n' "$HG_OBS_CONFIG_AFTER" \
         "${HG_NETWORK_WAN_INTERFACE:-}" "${HG_NETWORK_WAN_DEVICE:-}" \
         "${HG_NETWORK_WAN_PROTO:-}" "${HG_NETWORK_WAN_IPV4:-}" \
         "${HG_NETWORK_WAN_GATEWAY:-}" "${HG_NETWORK_WAN_PREFIX:-}" \
         "${HG_NETWORK_PATH_CONTEXT:-}" | sha256sum | awk '{print $1}')"
-    [ "${#HG_OBS_CONTEXT}" -eq 64 ] || HG_OBS_VALID=false
-    [ "${#HG_OBS_CONFIG_BEFORE}" -eq 64 ] || HG_OBS_VALID=false
-    case "$HG_OBS_CONTEXT:$HG_OBS_CONFIG_BEFORE" in *[!a-f0-9:]*) HG_OBS_VALID=false ;; esac
+    hg_health_digest_valid "$HG_OBS_CONTEXT" || hg_health_observation_invalidate context_invalid
 }
 
 hg_health_sample_json() {
@@ -357,6 +395,32 @@ hg_health_collect() {
     HG_HEALTH_ASATA_REASON="$(hg_health_reason_asata)"
     HG_HEALTH_TAILSCALE_REASON="$(hg_health_reason_tailscale)"
 
+    # A globally invalid observation is not evidence of either health or
+    # failure. Keep the existing sample envelope and source metadata, but
+    # never advertise a component/egress state as confirmed by that snapshot.
+    if [ "$HG_OBS_VALID" != true ]; then
+        HG_HEALTH_WAN_STATE=UNKNOWN
+        HG_HEALTH_DNS_STATE=UNKNOWN
+        HG_HEALTH_MAIN_STATE=UNKNOWN
+        HG_HEALTH_TORRENT_STATE=UNKNOWN
+        HG_HEALTH_REDMI_STATE=UNKNOWN
+        HG_HEALTH_ASATA_STATE=UNKNOWN
+        HG_HEALTH_TAILSCALE_STATE=UNKNOWN
+        HG_HEALTH_WAN_REASON=observation_invalid
+        HG_HEALTH_DNS_REASON=observation_invalid
+        HG_HEALTH_MAIN_REASON=observation_invalid
+        HG_HEALTH_TORRENT_REASON=observation_invalid
+        HG_HEALTH_REDMI_REASON=observation_invalid
+        HG_HEALTH_ASATA_REASON=observation_invalid
+        HG_HEALTH_TAILSCALE_REASON=observation_invalid
+        HG_HEALTH_DIRECT_EGRESS_STATE=UNKNOWN
+        HG_HEALTH_MAIN_EGRESS_STATE=UNKNOWN
+        HG_HEALTH_TORRENT_EGRESS_STATE=UNKNOWN
+        HG_HEALTH_DIRECT_EGRESS_FRESHNESS=unknown
+        HG_HEALTH_MAIN_EGRESS_FRESHNESS=unknown
+        HG_HEALTH_TORRENT_EGRESS_FRESHNESS=unknown
+    fi
+
     HG_HEALTH_COUNT_OK=0
     HG_HEALTH_COUNT_DEGRADED=0
     HG_HEALTH_COUNT_DOWN=0
@@ -437,6 +501,7 @@ hg_health_print() {
 
     printf '%s — health\n\n' "$HG_NAME"
     printf 'Overall: %s\n' "$HG_HEALTH_OVERALL_STATE"
+    printf 'Observation: %s (%s)\n' "$HG_OBS_VALID" "$HG_OBS_REASON"
     printf 'Attention: %s\n\n' "$HG_HEALTH_ATTENTION_COUNT"
 
     printf 'Core\n'
@@ -527,10 +592,10 @@ hg_health_print_json() {
     printf '    "epoch": %s,\n' "$(hg_json_number_or_null "$HG_HEALTH_GENERATED_EPOCH")"
     printf '    "local": %s\n' "$(hg_json_string "${HG_STATUS_TIME_LOCAL:-unknown}")"
     printf '  },\n'
-    printf '  "observation": {"schema_version":1,"boot_id":%s,"incarnation":%s,"sequence":%s,"started_uptime":%s,"finished_uptime":%s,"context":%s,"valid":%s,"wall_time_trusted":%s,"wall_time_quality":"unconfirmed"},\n' \
+    printf '  "observation": {"schema_version":1,"boot_id":%s,"incarnation":%s,"sequence":%s,"started_uptime":%s,"finished_uptime":%s,"context":%s,"valid":%s,"reason":%s,"wall_time_trusted":%s,"wall_time_quality":"unconfirmed"},\n' \
         "$(hg_json_string "$HG_OBS_BOOT")" "$(hg_json_string "$HG_OBS_INCARNATION")" \
         "$HG_OBS_SEQUENCE" "$HG_OBS_START" "$HG_OBS_FINISH" "$(hg_json_string "$HG_OBS_CONTEXT")" \
-        "$HG_OBS_VALID" "$(if [ "${HG_MONITOR_TIME_TRUSTED:-0}" = 1 ]; then printf true; else printf false; fi)"
+        "$HG_OBS_VALID" "$(hg_json_string "$HG_OBS_REASON")" "$(if [ "${HG_MONITOR_TIME_TRUSTED:-0}" = 1 ]; then printf true; else printf false; fi)"
     printf '  "overall_state": %s,\n' "$(hg_json_string "$HG_HEALTH_OVERALL_STATE")"
     printf '  "attention_count": %s,\n' "$HG_HEALTH_ATTENTION_COUNT"
     printf '  "counts": {\n'

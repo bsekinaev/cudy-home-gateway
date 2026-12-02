@@ -619,7 +619,9 @@ function load_history() {
 }
 function valid_sample(c, e) {
     let s = c?.sample;
-    return e?.schema_version == 1 && type(e?.boot_id) == 'string' &&
+    // Older v1 test/consumer envelopes may omit valid; an explicit false
+    // must never admit a contradictory individually valid sample.
+    return e?.schema_version == 1 && e?.valid !== false && type(e?.boot_id) == 'string' &&
         type(e?.context) == 'string' && type(e?.finished_uptime) == 'int' &&
         s?.valid == true && type(s?.id) == 'string' && length(s.id) > 0 &&
         s?.boot_id == e.boot_id && s?.context == e.context &&

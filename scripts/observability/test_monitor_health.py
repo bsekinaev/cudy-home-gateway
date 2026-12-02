@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 class MonitorHealthTests(unittest.TestCase):
-    def collect(self, extra='', env_extra=None):
+    def collect(self, extra='', env_extra=None, human=False):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, HG_LIBDIR=str(ROOT/'src/usr/lib/home-gateway'),
                        HG_MONITOR_CONFIG_DIR=tmp, HG_MONITOR_GENERATED_DIR=tmp,
@@ -29,16 +29,59 @@ hg_status_collect() {
  HG_NETWORK_WAN_INTERFACE=wan; HG_NETWORK_WAN_DEVICE=eth1; HG_NETWORK_WAN_IPV4=192.0.2.2
 ''' + extra + r'''
 }
-hg_health_print_json
-'''
+''' + ('hg_health_print\n' if human else 'hg_health_print_json\n')
             r = subprocess.run(['sh','-c',code],env=env,text=True,capture_output=True,timeout=5)
             self.assertIn(r.returncode,(0,1),r.stderr)
-            return json.loads(r.stdout)
+            if human:
+                return r
+            result = json.loads(r.stdout)
+            self.assertEqual(r.returncode, 1 if result['overall_state'] not in ('OK','MAINTENANCE') else 0)
+            return result
+
+    def assert_invalid(self, h, reason):
+        self.assertFalse(h['observation']['valid'])
+        self.assertEqual(h['observation']['reason'], reason)
+        self.assertEqual(h['overall_state'], 'UNKNOWN')
+        self.assertEqual(h['attention_count'], 7)
+        self.assertEqual(h['counts']['UNKNOWN'], 7)
+        self.assertEqual(h['counts']['OK'], 0)
+        for c in h['components'].values():
+            self.assertEqual(c['state'], 'UNKNOWN')
+            self.assertEqual(c['reason'], 'observation_invalid')
+            self.assertFalse(c['sample']['valid'])
+        for e in h['external_evidence'].values():
+            self.assertEqual(e['state'], 'UNKNOWN')
+            self.assertEqual(e['freshness'], 'unknown')
+
+    def test_changed_config_is_unknown_not_healthy_or_down(self):
+        for state in ('OK', 'DOWN'):
+            with self.subTest(state=state):
+                h = self.collect('HG_DNS_STATE=' + state +
+                                 '; printf changed > "$HG_MONITOR_CONFIG_DIR/passwall2"')
+                self.assert_invalid(h, 'config_drift')
+        r = self.collect('printf changed > "$HG_MONITOR_CONFIG_DIR/passwall2"', human=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('Overall: UNKNOWN', r.stdout)
+        self.assertIn('Observation: false (config_drift)', r.stdout)
+
+    def test_invalid_fingerprint_and_timing(self):
+        self.assert_invalid(self.collect("HG_OBS_CONFIG_BEFORE=''"), 'fingerprint_unavailable')
+        self.assert_invalid(self.collect('HG_OBS_START=bad'), 'uptime_invalid')
+        self.assert_invalid(self.collect('HG_OBS_START=$((HG_OBS_START + 3600))'), 'uptime_regressed')
+        # Force the window deterministically without waiting or assuming host uptime.
+        self.assert_invalid(self.collect('HG_OBS_START=0; awk() { if [ "$2" = /proc/uptime ]; then printf "36\\n"; else command awk "$@"; fi; }'), 'observation_timeout')
+
+    def test_invalid_identity_is_unknown(self):
+        self.assert_invalid(self.collect(env_extra={'HG_MONITOR_INCARNATION':'bad'}), 'identity_invalid')
+        self.assert_invalid(self.collect(env_extra={'HG_MONITOR_SEQUENCE':'0'}), 'identity_invalid')
 
     def test_live_observations_have_fresh_unique_identity(self):
         h=self.collect()
         o=h['observation']
         self.assertEqual(o['schema_version'],1)
+        self.assertTrue(o['valid'])
+        self.assertEqual(o['reason'],'ok')
+        self.assertEqual(h['overall_state'],'OK')
         self.assertEqual(o['sequence'],7)
         self.assertEqual(o['incarnation'],'11111111-1111-1111-1111-111111111111')
         self.assertGreaterEqual(o['finished_uptime'],o['started_uptime'])

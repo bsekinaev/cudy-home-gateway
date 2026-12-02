@@ -31,7 +31,8 @@ class MonitorHistoryTests(unittest.TestCase):
         return p
 
     def tick(self, uptime, state='DOWN', identity=None, boot='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', context='ctx1',
-             valid=True, expires=None, incarnation='cccccccc-cccc-cccc-cccc-cccccccccccc', trusted=True, epoch=None):
+             valid=True, expires=None, incarnation='cccccccc-cccc-cccc-cccc-cccccccccccc', trusted=True, epoch=None,
+             observation_valid=True):
         self.sequence=getattr(self,'sequence',0)+1
         sample = dict(id=identity or f'{boot}:{uptime}', boot_id=boot, context=context,
                       checked_uptime=uptime, expires_uptime=expires if expires is not None else uptime + 60,
@@ -40,7 +41,7 @@ class MonitorHistoryTests(unittest.TestCase):
                       observation=dict(schema_version=1, boot_id=boot, context=context,
                                        incarnation=incarnation, sequence=self.sequence,
                                        started_uptime=uptime, finished_uptime=uptime,
-                                       wall_time_trusted=trusted),
+                                       wall_time_trusted=trusted, valid=observation_valid),
                       components={'main': dict(state=state, reason='fixture', sample=sample)})
         self.env.update(HG_HISTORY_QUERY_BOOT_ID=boot, HG_HISTORY_QUERY_UPTIME=str(uptime),
                         HG_HISTORY_QUERY_EPOCH=str(epoch or 1800000000 + uptime))
@@ -70,6 +71,23 @@ class MonitorHistoryTests(unittest.TestCase):
         self.assertEqual(self.status()['active_count'], 0)
         (self.base / 'health.json').write_text(json.dumps(dict(schema_version=1, components={'main': {'state': 'DOWN'}})))
         for _ in range(3): self.call('tick')
+        self.assertEqual(self.status()['active_count'], 0)
+
+    def test_invalid_envelope_cannot_vote_or_provide_coverage(self):
+        for t in (10, 20, 30):
+            self.tick(t, 'DOWN', observation_valid=False)
+        self.assertEqual(self.status()['active_count'], 0)
+        for t in (40, 50, 60):
+            self.tick(t, 'DOWN')
+        self.assertEqual(self.status()['active_count'], 1)
+        for t in (70, 80, 90):
+            self.tick(t, 'OK', observation_valid=False)
+        self.assertEqual(self.status()['active_count'], 1)
+        c = self.summary()['components']['main']
+        self.assertEqual(c['ok_seconds'], 0)
+        self.assertGreaterEqual(c['unknown_seconds'], 40)
+        self.tick(100, 'OK')
+        self.tick(110, 'OK')
         self.assertEqual(self.status()['active_count'], 0)
 
     def test_boot_context_worker_restart_clear_pending(self):

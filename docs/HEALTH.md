@@ -32,6 +32,23 @@ gateway health --json
 
 ## Overall state
 
+### HGREL-005: достоверность наблюдения (кандидат, не LIVE acceptance)
+
+JSON v1 retains the existing envelope and adds observation.reason (static code).
+For a globally invalid observation: overall and all seven component states are
+UNKNOWN, attention_count=7, sample.valid=false, external evidence state/freshness
+are UNKNOWN/unknown; prior source, age and attempt metadata are diagnostic only.
+This is not a WAN/VPN failure or a recovery vote. CLI exits 1. Incident history
+and recovery consumers reject an explicit false envelope even if an individual
+sample claims valid=true. Existing sample identity/cache rules remain intact.
+The first failure reason is one of fingerprint_unavailable, config_drift,
+uptime_invalid, uptime_regressed, observation_timeout, identity_invalid,
+context_invalid; ok means the envelope checks passed, not proof of client access.
+Wall-time trust is independent. Fingerprint observation is not a writer lock
+or proof against ABA; unavailable hashes invalidate rather than silently vanish.
+No new data-plane actions or probes; Telegram status remains its separate Status
+API scope, and SIGNUM must continue to consume sanitized observation validity.
+
 Core-компоненты: WAN, DNS, MAIN.
 
 `DOWN` любого core-компонента делает overall `DOWN`.
