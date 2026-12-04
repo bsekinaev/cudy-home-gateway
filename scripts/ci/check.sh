@@ -140,6 +140,10 @@ python3 -m unittest discover -s scripts/owner_series -p 'test_*.py' -v ||
     fail 'Owner series archive and bootstrap source boundaries'
 pass 'Owner series archive and bootstrap source boundaries'
 
+python3 -m unittest discover -s scripts/signum -p 'test_*.py' -v ||
+    fail 'SIGNUM offline projection contracts'
+pass 'SIGNUM offline projection contracts'
+
 # Ensure public runtime never contains universal remote shell primitives.
 if git grep -n -I -E \
     -- '/exec|gateway[[:space:]]+exec|shell-console|arbitrary[[:space:]]+uci' \
