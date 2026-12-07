@@ -44,6 +44,7 @@ class ProjectionTests(unittest.TestCase):
     def test_pinned_contract(self):
         manifest = json.loads((HERE/'contract/manifest.json').read_text())
         self.assertEqual(manifest['source_commit'], 'bd3bbe8b9a94a587946a2ae48c7a6fea26751ed7')
+        self.assertEqual(manifest['ordered_profile_commit'], '0c88b0f2bebea36ed703eb45a61f941e1e70e663')
         for name, digest in manifest['sha256'].items():
             self.assertEqual(hashlib.sha256((HERE/'contract'/name).read_bytes()).hexdigest(),
                              digest)
@@ -118,3 +119,41 @@ class ProjectionTests(unittest.TestCase):
                                 input=json.dumps(f),text=True,capture_output=True,timeout=10)
         self.assertEqual(result.returncode,2)
         self.assertEqual(result.stdout,'')
+
+
+    def test_ordered_profile_matches_server_contract(self):
+        f = frame()
+        f['sample_profile'] = 'ordered-v1'
+        result = self.run_projection(f)
+        for name in ('wan', 'main', 'torrent', 'dns'):
+            key = f"signum-ordered-v1:{BOOT.replace('-', '')}:{name}:100"
+            self.assertEqual(result['observations'][name]['sample']['sample_id'],
+                             hashlib.sha256(key.encode('ascii')).hexdigest()[:32])
+        self.assertNotIn('sample_profile', result)
+        f['sequence'] = 2
+        f['uptime_seconds'] = 130
+        later = self.run_projection(f)
+        self.assertEqual(later['observations']['main']['sample']['sample_id'],
+                         result['observations']['main']['sample']['sample_id'])
+        self.assertEqual(later['observations']['main']['sample']['age_seconds'], 30)
+        f['previous_context'] = 'f' * 64
+        self.assertTrue(all(v == {'status':'UNKNOWN'}
+                            for v in self.run_projection(f)['observations'].values()))
+
+    def test_ordered_identity_does_not_change_with_cycle_sequence(self):
+        f = frame()
+        f['sample_profile'] = 'ordered-v1'
+        first = self.run_projection(f)
+        f['health']['observation']['sequence'] = 8
+        for name in ('wan', 'main', 'torrent', 'dns'):
+            f['health']['components'][name]['sample']['id'] = f'{BOOT}:{INCARNATION}:8:{name}'
+        later = self.run_projection(f)
+        self.assertEqual(first['observations'], later['observations'])
+
+    def test_invalid_profile_fails_closed(self):
+        f = frame()
+        f['sample_profile'] = 'unsupported'
+        result = subprocess.run(['ucode', str(HERE/'project-health.uc')],
+                                input=json.dumps(f), text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, '')

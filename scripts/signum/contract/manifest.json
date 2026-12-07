@@ -2,6 +2,8 @@
   "source_commit": "bd3bbe8b9a94a587946a2ae48c7a6fea26751ed7",
   "sha256": {
     "heartbeat.schema.json": "9575bfcbd3ee11d07eb06c923bc87f7029e7c7c1ec3a88dac693691d39eb0b0f",
-    "fixtures/valid/heartbeat.json": "9b08f97f92ea0dc1e616a968b15541ebd6e39d16ec7d28180929a95c010816b3"
-  }
+    "fixtures/valid/heartbeat.json": "9b08f97f92ea0dc1e616a968b15541ebd6e39d16ec7d28180929a95c010816b3",
+    "ordered-samples.md": "9ac5f1d7f1abc63c347a070a24a7bdce2f97d58e5523e668589fd8dffb668ebd"
+  },
+  "ordered_profile_commit": "0c88b0f2bebea36ed703eb45a61f941e1e70e663"
 }
