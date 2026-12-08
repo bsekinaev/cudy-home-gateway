@@ -12,18 +12,19 @@ function hex(v, size) {
     return type(v) == 'string' && length(v) == size && match(v, /^[0-9a-f]+$/) != null;
 }
 function unknown() { return {status:'UNKNOWN'}; }
-function opaque(key) {
-    // All keys are constructed from validated UUIDs, bounded integer and literal role.
-    // No context, paths, credentials, or input-controlled shell syntax.
-    if (!match(key, /^[0-9a-f:-]+:(wan|main|torrent|dns)$/)) return null;
-    let proc = fs.popen("printf '%s' 'signum-live-v1:" + key + "' | sha256sum", 'r');
+function digest(key) {
+    // Only the two exact local identity namespaces are accepted. No user shell syntax.
+    if (!match(key, /^signum-live-v1:[0-9a-f:-]+:(wan|main|torrent|dns)$/) &&
+        !match(key, /^signum-ordered-v1:[0-9a-f]{32}:(wan|main|torrent|dns):(0|[1-9][0-9]{0,15})$/))
+        return null;
+    let proc = fs.popen("printf '%s' '" + key + "' | sha256sum", 'r');
     if (!proc) return null;
     let output = proc.read('all');
     if (proc.close() != 0 || type(output) != 'string') return null;
     let digest = substr(output, 0, 64);
     return hex(digest, 64) ? substr(digest, 0, 32) : null;
 }
-function sample(h, scope, name, uptime) {
+function sample(h, scope, name, uptime, profile) {
     let c = h.components?.[name];
     let s = c?.sample;
     if (s?.valid !== true || s.source != 'live_probe' ||
@@ -43,7 +44,10 @@ function sample(h, scope, name, uptime) {
             type(direct.probe_attempts) != 'int' || direct.probe_attempts < 1)
             return unknown();
     }
-    let id = opaque(s.id);
+    let key = profile == 'ordered-v1'
+        ? 'signum-ordered-v1:' + replace(scope.boot_id,/-/g,'') + ':' + name + ':' + sprintf('%d',s.checked_uptime)
+        : 'signum-live-v1:' + s.id;
+    let id = digest(key);
     return id == null ? unknown() : {
         status:c.state, sample:{sample_id:id, age_seconds:uptime - s.checked_uptime}
     };
@@ -57,6 +61,8 @@ function project(frame) {
         type(frame.gateway_version) != 'string' ||
         !match(frame.gateway_version,/^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/))
         return null;
+    let profile = frame.sample_profile ?? 'opaque-v1';
+    if (profile != 'opaque-v1' && profile != 'ordered-v1') return null;
     let observations = {wan:unknown(),main:unknown(),torrent:unknown(),dns:unknown(),
         health_core:unknown(),lan_egress:unknown()};
     let h = frame.health;
@@ -70,7 +76,7 @@ function project(frame) {
         e.finished_uptime - e.started_uptime <= 35 &&
         e.finished_uptime <= frame.uptime_seconds) {
         for (let name in ['wan','main','torrent','dns'])
-            observations[name] = sample(h,e,name,frame.uptime_seconds);
+            observations[name] = sample(h,e,name,frame.uptime_seconds,profile);
     }
     return {schema_version:1,gateway_id:frame.gateway_id,
         boot_id:replace(frame.boot_id,/-/g,''),session_id:frame.session_id,
