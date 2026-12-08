@@ -94,9 +94,12 @@ class SnapshotTests(unittest.TestCase):
     def project(self):
         f = frame()
         f['sample_profile'] = 'ordered-v1'
-        result = subprocess.run(['ucode',str(PROJECT),'--snapshot'],input=json.dumps(f),
+        result = subprocess.run(['ucode',str(PROJECT),'snapshot'],input=json.dumps(f),
                                 env=self.env,text=True,capture_output=True,timeout=10,check=True)
-        return json.loads(result.stdout)
+        value = json.loads(result.stdout)
+        self.assertIsInstance(value,dict,(result.stdout,result.stderr))
+        self.assertEqual(value['schema_version'],1)
+        return value
 
     def test_bounded_reader_fails_closed(self):
         self.tick(self.source())

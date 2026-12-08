@@ -125,7 +125,7 @@ try {
     let raw = fs.stdin.read(32769);
     if (type(raw) != 'string' || length(raw) > 32768) exit(2);
     let frame = json(raw);
-    if (length(ARGV) == 1 && ARGV[0] == '--snapshot') frame = local_frame(frame);
+    if (length(ARGV) == 1 && ARGV[0] == 'snapshot') frame = local_frame(frame);
     else if (length(ARGV) != 0) exit(2);
     let result = frame == null ? null : project(frame);
     if (result == null) exit(2);

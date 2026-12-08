@@ -121,7 +121,7 @@ def run_export(lab, report):
             f.update(sample_profile='ordered-v1', sequence=seq, session_id=sid,
                      challenge=challenge['challenge'], previous_context=previous)
             result = subprocess.run(
-                ['ucode',str(HERE/'project-health.uc'),'--snapshot'],
+                ['ucode',str(HERE/'project-health.uc'),'snapshot'],
                 input=json.dumps(f),env=source.env,text=True,capture_output=True,timeout=10,
                 check=True,
             )
