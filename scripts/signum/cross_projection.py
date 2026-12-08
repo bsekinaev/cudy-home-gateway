@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from test_projection import BOOT, CONTEXT, INCARNATION, frame
+from test_snapshot import SnapshotTests
 
 HERE = Path(__file__).resolve().parent
 GATEWAY = 'gw_' + 'a' * 32
@@ -96,6 +97,64 @@ def run(lab, report):
     report('CROSS-PROJ-03', boundary='native repeat, recovery, bounded ledger, durable outbox')
 
 
+def run_export(lab, report):
+    # Reuse the same isolated tick fixture as the native integration tests.
+    source = SnapshotTests()
+    source.setUp()
+    try:
+        lab.cli('init-db', str(lab.db))
+        lab.token = lab.cli('provision', str(lab.db), GATEWAY, '--ordered-samples')
+        lab.launch()
+        sid = lab.post('session', {
+            'schema_version': 1, 'gateway_id': GATEWAY, 'boot_id': source.boot.replace('-', ''),
+        })['session_id']
+
+        def send(seq, vpn, previous):
+            h = source.source()
+            for name in ('main','torrent'):
+                h['components'][name]['state'] = vpn
+            source.tick(h)
+            challenge = lab.post('challenge', {
+                'schema_version':1,'gateway_id':GATEWAY,'session_id':sid,'sequence':seq,
+            })
+            f = frame()
+            f.update(sample_profile='ordered-v1', sequence=seq, session_id=sid,
+                     challenge=challenge['challenge'], previous_context=previous)
+            result = subprocess.run(
+                ['ucode',str(HERE/'project-health.uc'),'snapshot'],
+                input=json.dumps(f),env=source.env,text=True,capture_output=True,timeout=10,
+                check=True,
+            )
+            raw = result.stdout.encode()
+            assert 0 < len(raw) <= 8192
+            assert b'PRIVATE_REASON' not in raw and INCARNATION.encode() not in raw
+            assert lab.request('/api/v1/heartbeat',raw) == (
+                200, {'schema_version':1,'sequence':seq,'status':'ACCEPTED'},
+            )
+            time.sleep(1.2)  # Distinct real kernel monotonic source seconds.
+            return json.loads(raw)
+
+        initial = send(1,'DOWN',None)
+        assert all(v == {'status':'UNKNOWN'} for v in initial['observations'].values())
+        report('CROSS-SNAPSHOT-01',boundary='actual tick, private file, native reader and UNKNOWN ACK')
+        for seq in (2,3,4):
+            send(seq,'DOWN',CONTEXT)
+        assert lab.active() == {'MAIN_VPN_DOWN','TORRENT_VPN_DOWN','BOTH_VPN_DOWN'}
+        assert lab.query('SELECT count(*) FROM ordered_samples') == [(4,)]
+        assert lab.query('SELECT count(*) FROM sample_identities') == [(0,)]
+        assert lab.query('SELECT count(*) FROM notification_outbox') == [(4,)]
+        report('CROSS-SNAPSHOT-02',boundary='actual snapshot cycles to durable server incidents')
+        for seq in (5,6):
+            send(seq,'OK',CONTEXT)
+        assert not lab.active()
+        assert lab.query('SELECT count(*) FROM notification_outbox') == [(8,)]
+        assert lab.query('PRAGMA integrity_check') == [('ok',)]
+        assert len((source.base/'calls').read_text()) == 6
+        report('CROSS-SNAPSHOT-03',boundary='recovery and exactly one health collection per tick')
+    finally:
+        source.doCleanups()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--signum-root', type=Path, required=True)
@@ -113,7 +172,14 @@ def main():
             run(lab, report)
         finally:
             lab.kill()
+    with tempfile.TemporaryDirectory(prefix='cudy-signum-snapshot-') as directory:
+        lab = Lab(Path(directory))
+        try:
+            run_export(lab, report)
+        finally:
+            lab.kill()
     print('CROSS_PROJECTION_E2E_RESULT=PASS', flush=True)
+    print('CROSS_SNAPSHOT_E2E_RESULT=PASS', flush=True)
 
 
 if __name__ == '__main__':

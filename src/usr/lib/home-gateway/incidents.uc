@@ -876,6 +876,123 @@ function history_summary(human) {
     if (result.truncated) print('Полнота сокращена лимитом хранения или ошибкой записи\n');
     return 0;
 }
+// AGT-001: optional local-only snapshot, under the existing incident tick lock.
+// Never copy raw reasons, routes, addresses, configuration, or other components.
+function signum_uuid(value) {
+    return type(value) == 'string' &&
+        match(value, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/) != null;
+}
+
+function signum_counter(value) {
+    return type(value) == 'int' && value >= 0 && value <= 9007199254740991;
+}
+
+function signum_snapshot(health) {
+    let invalid = {schema_version:1, observation:{schema_version:1,valid:false}, components:{}};
+    let e = health?.observation;
+    let boot = trim(fs.readfile('/proc/sys/kernel/random/boot_id') ?? '');
+    let uptime_raw = split(trim(fs.readfile('/proc/uptime') ?? ''), ' ')[0];
+    if (!match(uptime_raw, /^[0-9]+\.[0-9]+$/)) return invalid;
+    let uptime = int(uptime_raw);
+    if (health?.schema_version !== 1 || e?.schema_version !== 1 || e.valid !== true ||
+        e.gap_before === true || !signum_uuid(boot) || e.boot_id !== boot ||
+        !signum_uuid(e.incarnation) || e.incarnation !== getenv('HG_MONITOR_INCARNATION') ||
+        !signum_counter(e.sequence) || e.sequence < 1 || e.sequence > 999999999999 ||
+        sprintf('%d',e.sequence) !== getenv('HG_MONITOR_SEQUENCE') ||
+        type(e.context) != 'string' || !match(e.context,/^[0-9a-f]{64}$/) ||
+        !signum_counter(e.started_uptime) || !signum_counter(e.finished_uptime) ||
+        e.started_uptime > e.finished_uptime || e.finished_uptime-e.started_uptime > 35 ||
+        e.finished_uptime > uptime || uptime-e.finished_uptime >= 120)
+        return invalid;
+
+    let output = {schema_version:1, observation:{
+        schema_version:1, valid:true, boot_id:boot, incarnation:e.incarnation,
+        sequence:e.sequence, started_uptime:e.started_uptime, finished_uptime:e.finished_uptime,
+        context:e.context
+    }, components:{}, external_evidence:{}};
+    for (let name in ['wan','main','torrent','dns']) {
+        let c = health.components?.[name];
+        let s = c?.sample;
+        output.components[name] = {state:'UNKNOWN'};
+        if (s?.valid !== true || s.source !== 'live_probe' ||
+            s.boot_id !== boot || s.context !== e.context ||
+            !signum_counter(s.checked_uptime) || !signum_counter(s.expires_uptime) ||
+            s.checked_uptime < e.started_uptime || s.checked_uptime > e.finished_uptime ||
+            s.expires_uptime !== s.checked_uptime + 120 || uptime >= s.expires_uptime ||
+            s.id !== boot + ':' + e.incarnation + ':' + e.sequence + ':' + name ||
+            !(c.state in {OK:true,DOWN:true,DEGRADED:true,DISABLED:true}))
+            continue;
+        if (name == 'wan' && c.state == 'OK') {
+            let direct = health.external_evidence?.direct_egress;
+            if (direct?.state !== 'OK' || direct.source !== 'live_probe' ||
+                type(direct.probe_attempts) != 'int' || direct.probe_attempts < 1)
+                continue;
+            output.external_evidence.direct_egress = {state:'OK',source:'live_probe',probe_attempts:1};
+        }
+        output.components[name] = {state:c.state,sample:{
+            valid:true,source:'live_probe',boot_id:boot,context:e.context,
+            checked_uptime:s.checked_uptime,expires_uptime:s.expires_uptime,id:s.id
+        }};
+    }
+    return output;
+}
+
+function signum_private_file(info, uid) {
+    return info?.type == 'file' && info.uid == uid && (info.mode & 0777) == 0600;
+}
+
+function signum_write(health, target, staging, uid) {
+    // Fixed staging filename is safe in a private directory with one writer lock.
+    // A crash cannot accumulate temporary files. Never follow a symlink.
+    let previous = fs.lstat(target);
+    let pending = fs.lstat(staging);
+    if (previous != null && !signum_private_file(previous,uid)) return false;
+    if (pending != null && (!signum_private_file(pending,uid) || !fs.unlink(staging))) return false;
+    let raw = sprintf('%J\n',signum_snapshot(health));
+    if (length(raw) > 8192) return false;
+    let file = fs.open(staging,'w',0600);
+    if (!file) return false;
+    let written;
+    try { written = file.write(raw); }
+    catch (err) { file.close(); return false; }
+    file.close();
+    let stored = fs.lstat(staging);
+    return written != null && signum_private_file(stored,uid) &&
+        stored.size == length(raw) && fs.rename(staging,target);
+}
+
+function signum_publish(health) {
+    if (getenv('HG_SIGNUM_EXPORT') !== '1' || getenv('HG_MONITOR_ACTIVE') !== '1') return;
+    let target, staging, uid, trusted = false;
+    try {
+        uid = fs.stat('/proc/self')?.uid;
+        let parent = fs.lstat(RUNTIME_DIR);
+        if (type(uid) == 'int' && parent?.type == 'directory' && parent.uid == uid &&
+            (parent.mode & 0022) == 0) {
+            let directory = RUNTIME_DIR + '/signum';
+            if (fs.lstat(directory) == null) fs.mkdir(directory,0700);
+            let info = fs.lstat(directory);
+            if (info?.type == 'directory' && info.uid == uid && (info.mode & 0777) == 0700) {
+                trusted = true;
+                target = directory + '/health.json';
+                staging = directory + '/health.next';
+                if (signum_write(health,target,staging,uid)) return;
+            }
+        }
+    }
+    catch (err) {}
+    // Fail closed on publication errors; leave local incident processing untouched.
+    // Do not unlink an unexpected file type or follow any symlink.
+    if (trusted) {
+        try {
+            if (staging != null && signum_private_file(fs.lstat(staging),uid)) fs.unlink(staging);
+            if (target != null && signum_private_file(fs.lstat(target),uid)) fs.unlink(target);
+        }
+        catch (err) {}
+    }
+    warn('incidents: SIGNUM snapshot unavailable\n');
+}
+
 function tick() {
     let lock = acquire_tick_lock();
 
@@ -884,6 +1001,7 @@ function tick() {
 
     // Compaction recovery belongs to notifications and must finish before any append.
     if (fs.stat(STATE_DIR + '/notification-compaction.json') != null) {
+        signum_publish(null);
         lock.close();
         warn('incidents: notification compaction recovery required\n');
         return 70;
@@ -892,12 +1010,14 @@ function tick() {
     // Delivery projection is strict: repair a power-loss tail before any new
     // append can join it. The incident lock excludes producers and compaction.
     if(!repair_journal_tail()) {
+        signum_publish(null);
         lock.close(); warn('incidents: journal tail recovery failed\n'); return 70;
     }
 
     let health = fetch_health();
 
     if (health == null) {
+        signum_publish(null);
         lock.close();
         return 70;
     }
@@ -937,6 +1057,7 @@ function tick() {
     // Journal является persistent source of truth. Runtime counters сохраняем
     // только после успешного append transition events.
     if (!append_events(events)) {
+        signum_publish(null);
         lock.close();
         return 70;
     }
@@ -948,9 +1069,12 @@ function tick() {
     ensure_runtime_dir();
 
     if (!atomic_write_json(RUNTIME_FILE, runtime)) {
+        signum_publish(null);
         lock.close();
         return 70;
     }
+
+    signum_publish(health);
 
     let count = active_count(active);
 

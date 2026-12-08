@@ -84,10 +84,50 @@ function project(frame) {
         gateway_version:frame.gateway_version,uptime_seconds:frame.uptime_seconds,
         observations:observations};
 }
+// Local snapshot mode is for the isolated integration harness, not a service.
+// No caller-controlled path in the JSON envelope; no raw snapshot on stdout.
+function local_snapshot() {
+    if (getenv('HG_SIGNUM_EXPORT') !== '1') return null;
+    let runtime = getenv('HG_NOTIFICATION_RUNTIME_DIR') || '/tmp/home-gateway';
+    let uid = fs.stat('/proc/self')?.uid;
+    let parent = fs.lstat(runtime);
+    let directory = fs.lstat(runtime + '/signum');
+    let path = runtime + '/signum/health.json';
+    let info = fs.lstat(path);
+    if (type(uid) != 'int' || parent?.type != 'directory' || parent.uid != uid ||
+        (parent.mode & 0022) != 0 || directory?.type != 'directory' || directory.uid != uid ||
+        (directory.mode & 0777) != 0700 || info?.type != 'file' || info.uid != uid ||
+        (info.mode & 0777) != 0600 || info.size < 1 || info.size > 8192)
+        return null;
+    let file = fs.open(path,'re');
+    if (!file) return null;
+    let raw;
+    try { raw = file.read(8193); }
+    catch (err) { file.close(); return null; }
+    file.close();
+    if (type(raw) != 'string' || length(raw) > 8192) return null;
+    try { return json(raw); }
+    catch (err) { return null; }
+}
+
+function local_frame(frame) {
+    if (type(frame) != 'object') return null;
+    let boot = trim(fs.readfile('/proc/sys/kernel/random/boot_id') ?? '');
+    let uptime = split(trim(fs.readfile('/proc/uptime') ?? ''), ' ')[0];
+    if (!uuid(boot) || !match(uptime,/^[0-9]+\.[0-9]+$/)) return null;
+    frame.boot_id = boot;
+    frame.uptime_seconds = int(uptime);
+    frame.health = local_snapshot();
+    return frame;
+}
+
 try {
     let raw = fs.stdin.read(32769);
     if (type(raw) != 'string' || length(raw) > 32768) exit(2);
-    let result = project(json(raw));
+    let frame = json(raw);
+    if (length(ARGV) == 1 && ARGV[0] == 'snapshot') frame = local_frame(frame);
+    else if (length(ARGV) != 0) exit(2);
+    let result = frame == null ? null : project(frame);
     if (result == null) exit(2);
     print(sprintf('%J',result),'\n');
 } catch (e) { exit(2); }
