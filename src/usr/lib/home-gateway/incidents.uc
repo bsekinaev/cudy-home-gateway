@@ -941,52 +941,56 @@ function signum_private_file(info, uid) {
     return info?.type == 'file' && info.uid == uid && (info.mode & 0777) == 0600;
 }
 
+function signum_write(health, target, staging, uid) {
+    // Fixed staging filename is safe in a private directory with one writer lock.
+    // A crash cannot accumulate temporary files. Never follow a symlink.
+    let previous = fs.lstat(target);
+    let pending = fs.lstat(staging);
+    if (previous != null && !signum_private_file(previous,uid)) return false;
+    if (pending != null && (!signum_private_file(pending,uid) || !fs.unlink(staging))) return false;
+    let raw = sprintf('%J\n',signum_snapshot(health));
+    if (length(raw) > 8192) return false;
+    let file = fs.open(staging,'w',0600);
+    if (!file) return false;
+    let written;
+    try { written = file.write(raw); }
+    catch (err) { file.close(); return false; }
+    file.close();
+    let stored = fs.lstat(staging);
+    return written != null && signum_private_file(stored,uid) &&
+        stored.size == length(raw) && fs.rename(staging,target);
+}
+
 function signum_publish(health) {
     if (getenv('HG_SIGNUM_EXPORT') !== '1' || getenv('HG_MONITOR_ACTIVE') !== '1') return;
     let target, staging, uid, trusted = false;
     try {
         uid = fs.stat('/proc/self')?.uid;
         let parent = fs.lstat(RUNTIME_DIR);
-        if (type(uid) != 'int' || parent?.type != 'directory' || parent.uid != uid ||
-            (parent.mode & 0022) != 0)
-            throw 'unsafe runtime directory';
-        let directory = RUNTIME_DIR + '/signum';
-        if (fs.lstat(directory) == null) fs.mkdir(directory,0700);
-        let info = fs.lstat(directory);
-        if (info?.type != 'directory' || info.uid != uid || (info.mode & 0777) != 0700)
-            throw 'unsafe snapshot directory';
-        trusted = true;
-        target = directory + '/health.json';
-        staging = directory + '/health.next';
-        // Fixed staging filename is safe in a private directory with one writer lock.
-        // A crash cannot accumulate temporary files. Never follow a symlink.
-        let previous = fs.lstat(target);
-        let pending = fs.lstat(staging);
-        if (previous != null && !signum_private_file(previous,uid))
-            throw 'unsafe snapshot target';
-        if (pending != null && (!signum_private_file(pending,uid) || !fs.unlink(staging)))
-            throw 'unsafe snapshot staging';
-        let raw = sprintf('%J\n',signum_snapshot(health));
-        if (length(raw) > 8192) throw 'snapshot size';
-        let file = fs.open(staging,'w',0600);
-        if (!file) throw 'snapshot open';
-        let written;
-        try { written = file.write(raw); }
-        finally { file.close(); }
-        let stored = fs.lstat(staging);
-        if (written == null || !signum_private_file(stored,uid) ||
-            stored.size != length(raw) || !fs.rename(staging,target))
-            throw 'snapshot write';
+        if (type(uid) == 'int' && parent?.type == 'directory' && parent.uid == uid &&
+            (parent.mode & 0022) == 0) {
+            let directory = RUNTIME_DIR + '/signum';
+            if (fs.lstat(directory) == null) fs.mkdir(directory,0700);
+            let info = fs.lstat(directory);
+            if (info?.type == 'directory' && info.uid == uid && (info.mode & 0777) == 0700) {
+                trusted = true;
+                target = directory + '/health.json';
+                staging = directory + '/health.next';
+                if (signum_write(health,target,staging,uid)) return;
+            }
+        }
     }
-    catch (err) {
-        // Fail closed on publication errors; leave local incident processing untouched.
-        // Do not unlink an unexpected file type or follow any symlink.
-        if (trusted) {
+    catch (err) {}
+    // Fail closed on publication errors; leave local incident processing untouched.
+    // Do not unlink an unexpected file type or follow any symlink.
+    if (trusted) {
+        try {
             if (staging != null && signum_private_file(fs.lstat(staging),uid)) fs.unlink(staging);
             if (target != null && signum_private_file(fs.lstat(target),uid)) fs.unlink(target);
         }
-        warn('incidents: SIGNUM snapshot unavailable\n');
+        catch (err) {}
     }
+    warn('incidents: SIGNUM snapshot unavailable\n');
 }
 
 function tick() {

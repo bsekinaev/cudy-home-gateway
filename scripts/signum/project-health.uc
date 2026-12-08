@@ -103,7 +103,8 @@ function local_snapshot() {
     if (!file) return null;
     let raw;
     try { raw = file.read(8193); }
-    finally { file.close(); }
+    catch (err) { file.close(); return null; }
+    file.close();
     if (type(raw) != 'string' || length(raw) > 8192) return null;
     try { return json(raw); }
     catch (err) { return null; }
