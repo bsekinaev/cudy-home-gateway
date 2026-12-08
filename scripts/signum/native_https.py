@@ -25,6 +25,7 @@ class Relay(ThreadingHTTPServer):
         self.lab = lab
         self.requests = []
         self.drop_next = False
+        self.bad_ack_next = False
         super().__init__(('127.0.0.1',0),Handler)
         self.socket = context.wrap_socket(self.socket,server_side=True)
 
@@ -47,6 +48,9 @@ class Handler(BaseHTTPRequestHandler):
             self.server.drop_next = False
             self.close_connection = True
             return
+        if self.path.endswith('/heartbeat') and self.server.bad_ack_next:
+            self.server.bad_ack_next = False
+            response = dict(response,sequence=response['sequence']+1)
         body = json.dumps(response).encode()
         self.send_response(status)
         self.send_header('Content-Type','application/json')
@@ -58,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
 class Native:
     def __init__(self, source, lab, port, cert):
         directory = source.runtime/'signum-lab'
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=0o700,exist_ok=True)
         config = directory/'agent.json'
         config.write_text(json.dumps(dict(gateway_id=GATEWAY,token=lab.token,port=port)))
         config.chmod(0o600)
@@ -168,6 +172,26 @@ def exercise(lab, report, path):
             assert tick('DOWN','f'*64)['fence'] is True
             assert not lab.active()
             report('NATIVE-HTTPS-04',boundary='real server restart, old session refused, new fence')
+
+            relay.bad_ack_next = True
+            assert tick('DOWN','e'*64)['result'] == 'UNAVAILABLE'
+            assert tick('DOWN','e'*64)['fence'] is True
+            assert not lab.active()
+            report('NATIVE-HTTPS-05',boundary='mismatched ACK cannot commit context or sequence')
+
+            agent.close()
+            agent = None
+            other_cert,other_key = path/'other.pem',path/'other.key'
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes',
+                            '-days','1','-subj','/CN=untrusted-test-ca',
+                            '-keyout',str(other_key),'-out',str(other_cert)],
+                           capture_output=True,check=True,timeout=30)
+            count = len(relay.requests)
+            agent = Native(source,lab,relay.server_address[1],other_cert)
+            assert agent.read() == {'result':'READY'}
+            assert agent.tick() == {'result':'UNAVAILABLE'}
+            assert len(relay.requests) == count
+            report('NATIVE-HTTPS-06',boundary='untrusted TLS certificate rejected before HTTP')
         finally:
             if agent is not None:
                 agent.close()

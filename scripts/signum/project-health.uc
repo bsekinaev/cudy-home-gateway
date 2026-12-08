@@ -272,8 +272,9 @@ function lab_tick(agent) {
     let until = start+int(v.expires_in_ms/1000)-1;
     // Read the latest source once, after challenge. Retry uses identical serialized bytes.
     frame = local_frame(frame);
+    let current = lab_uptime();
     if (frame == null || replace(frame.boot_id,/-/g,'') !== boot ||
-        lab_uptime() >= until) { lab_reset(agent); return {result:'UNAVAILABLE'}; }
+        current == null || current >= until || current >= agent.session_until) { lab_reset(agent); return {result:'UNAVAILABLE'}; }
     let scope = lab_scope(frame);
     let fenced = scope == null || scope !== agent.scope;
     frame.previous_context = fenced ? null : frame.health.observation.context;
