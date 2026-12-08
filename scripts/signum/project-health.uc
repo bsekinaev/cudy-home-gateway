@@ -224,11 +224,7 @@ function lab_request(agent, operation, payload) {
         }
     }
     catch (err) {}
-    for (let path in [body,config]) {
-        let info = fs.lstat(path);
-        if (info?.type == 'file' && info.uid == agent.uid && (info.mode & 0777) == 0600)
-            fs.unlink(path);
-    }
+    if (!lab_cleanup(agent)) return null;
     if (code != 0 || type(output) != 'string' || length(output) < 5 ||
         length(output) > 8196 || substr(output,length(output)-4,1) != '\n') return null;
     let status = substr(output,length(output)-3);

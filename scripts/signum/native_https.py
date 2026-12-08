@@ -259,6 +259,30 @@ def exercise(lab, report, path):
             assert not (agent.directory/'request.json').exists()
             assert agent.tick()['fence'] is True
             report('NATIVE-AUTO-02',boundary='actual process group crash, private remnants and new fence')
+
+            def rejected_start():
+                count = len(relay.requests)
+                contender = subprocess.run(
+                    ['ucode',str(HERE/'project-health.uc'),'agent-lab'],
+                    env=source.env | {'HG_SIGNUM_LAB':'1'}, input=b'tick\n',
+                    capture_output=True,timeout=10,
+                )
+                assert contender.returncode == 2 and contender.stdout == b''
+                assert len(relay.requests) == count
+
+            rejected_start()  # First owner is still alive and holds the lock.
+            assert agent.tick()['result'] == 'ACCEPTED'
+            directory = agent.directory
+            agent.close()
+            agent = None
+            victim = path/'victim'
+            victim.write_bytes(b'unchanged')
+            stale = directory/'curl.conf'
+            stale.symlink_to(victim)
+            rejected_start()
+            assert stale.is_symlink() and victim.read_bytes() == b'unchanged'
+            stale.unlink()
+            report('NATIVE-AUTO-03',boundary='exclusive owner and unsafe crash remnant refusal')
         finally:
             if agent is not None:
                 agent.close()
