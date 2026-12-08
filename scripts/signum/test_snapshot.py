@@ -86,14 +86,52 @@ class SnapshotTests(unittest.TestCase):
         for secret in ('PRIVATE_REASON','192.0.2.1','192.0.2.77','SECRET_REDMi'):
             self.assertNotIn(secret,self.snapshot.read_text())
         self.assertEqual((self.base/'calls').read_text(),'x')
-        f = frame()
-        f.update(boot_id=self.boot, health=data, previous_context=CONTEXT,
-                 uptime_seconds=int(float(Path('/proc/uptime').read_text().split()[0])),
-                 sample_profile='ordered-v1')
-        result = subprocess.run(['ucode',str(PROJECT)],input=json.dumps(f),
-                                text=True,capture_output=True,timeout=10,check=True)
+        projected = self.project()
+        self.assertEqual(projected['boot_id'],self.boot.replace('-',''))
         for name in ('wan','main','torrent','dns'):
-            self.assertEqual(json.loads(result.stdout)['observations'][name]['status'],'OK')
+            self.assertEqual(projected['observations'][name]['status'],'OK')
+
+    def project(self):
+        f = frame()
+        f['sample_profile'] = 'ordered-v1'
+        result = subprocess.run(['ucode',str(PROJECT),'--snapshot'],input=json.dumps(f),
+                                env=self.env,text=True,capture_output=True,timeout=10,check=True)
+        return json.loads(result.stdout)
+
+    def test_bounded_reader_fails_closed(self):
+        self.tick(self.source())
+        baseline = self.snapshot.read_bytes()
+        for case in ('malformed','oversize','wrong_mode','wrong_boot','future','disabled','symlink'):
+            with self.subTest(case=case):
+                self.snapshot.write_bytes(baseline)
+                self.snapshot.chmod(0o600)
+                if case == 'malformed':
+                    self.snapshot.write_text('{broken')
+                elif case == 'oversize':
+                    self.snapshot.write_bytes(b'x'*8193)
+                elif case == 'wrong_mode':
+                    self.snapshot.chmod(0o644)
+                elif case in ('wrong_boot','future'):
+                    value = json.loads(baseline)
+                    if case == 'wrong_boot':
+                        value['observation']['boot_id'] = INCARNATION
+                    else:
+                        value['observation']['finished_uptime'] += 1000
+                    self.snapshot.write_text(json.dumps(value))
+                elif case == 'disabled':
+                    self.env['HG_SIGNUM_EXPORT'] = '0'
+                else:
+                    self.snapshot.unlink()
+                    victim = self.base/'reader-victim'
+                    victim.write_bytes(baseline)
+                    self.snapshot.symlink_to(victim)
+                self.assertTrue(all(v == {'status':'UNKNOWN'}
+                                    for v in self.project()['observations'].values()))
+                if case == 'disabled':
+                    self.env['HG_SIGNUM_EXPORT'] = '1'
+                if case == 'symlink':
+                    self.assertEqual(victim.read_bytes(),baseline)
+                    self.snapshot.unlink()
 
     def test_invalid_cached_and_unconfirmed_evidence(self):
         h = self.source()
