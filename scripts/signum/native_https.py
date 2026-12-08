@@ -1,0 +1,199 @@
+"""Native ucode/curl HTTPS protocol E2E; actual SIGNUM behind a loopback TLS relay."""
+import argparse
+import json
+from pathlib import Path
+import selectors
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+from test_projection import CONTEXT
+from test_snapshot import SnapshotTests
+
+HERE = Path(__file__).resolve().parent
+GATEWAY = 'gw_' + 'a'*32
+
+
+class Relay(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, context, lab):
+        self.lab = lab
+        self.requests = []
+        self.drop_next = False
+        super().__init__(('127.0.0.1',0),Handler)
+        self.socket = context.wrap_socket(self.socket,server_side=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        if self.path not in ('/api/v1/session','/api/v1/challenge','/api/v1/heartbeat'):
+            self.send_error(404)
+            return
+        size = int(self.headers.get('Content-Length','0'))
+        assert 0 < size <= 8192
+        raw = self.rfile.read(size)
+        assert self.headers.get('Authorization') == 'Bearer '+self.server.lab.token
+        status, response = self.server.lab.request(self.path,raw)
+        self.server.requests.append((self.path,raw,status,response))
+        if self.path.endswith('/heartbeat') and self.server.drop_next:
+            self.server.drop_next = False
+            self.close_connection = True
+            return
+        body = json.dumps(response).encode()
+        self.send_response(status)
+        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Native:
+    def __init__(self, source, lab, port, cert):
+        directory = source.runtime/'signum-lab'
+        directory.mkdir(mode=0o700)
+        config = directory/'agent.json'
+        config.write_text(json.dumps(dict(gateway_id=GATEWAY,token=lab.token,port=port)))
+        config.chmod(0o600)
+        ca = directory/'ca.pem'
+        ca.write_bytes(cert.read_bytes())
+        ca.chmod(0o600)
+        self.directory = directory
+        self.proc = subprocess.Popen(
+            ['ucode',str(HERE/'project-health.uc'),'agent-lab'],
+            env=source.env | {'HG_SIGNUM_LAB':'1'}, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def read(self, timeout=20):
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.proc.stdout,selectors.EVENT_READ)
+            assert selector.select(timeout), 'native client response timed out'
+            raw = self.proc.stdout.readline(1025)
+        assert 0 < len(raw) <= 1024, 'native client did not report a bounded result'
+        return json.loads(raw)
+
+    def tick(self):
+        self.proc.stdin.write(b'tick\n')
+        self.proc.stdin.flush()
+        result = self.read()
+        assert not (self.directory/'curl.conf').exists()
+        assert not (self.directory/'request.json').exists()
+        return result
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.stdin.write(b'stop\n')
+            self.proc.stdin.flush()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=10)
+                raise
+        for stream in (self.proc.stdin,self.proc.stdout,self.proc.stderr):
+            stream.close()
+
+
+def exercise(lab, report, path):
+    source = SnapshotTests()
+    source.setUp()
+    cert,key = path/'cert.pem',path/'key.pem'
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes',
+                    '-days','1','-subj','/CN=127.0.0.1',
+                    '-addext','subjectAltName=IP:127.0.0.1',
+                    '-keyout',str(key),'-out',str(cert)],
+                   capture_output=True,check=True,timeout=30)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert,key)
+    lab.cli('init-db',str(lab.db))
+    lab.token = lab.cli('provision',str(lab.db),GATEWAY,'--ordered-samples')
+    lab.launch()
+    with Relay(context,lab) as relay:
+        thread = Thread(target=relay.serve_forever,daemon=True)
+        thread.start()
+        agent = None
+        try:
+            agent = Native(source,lab,relay.server_address[1],cert)
+            assert agent.read() == {'result':'READY'}
+
+            def tick(vpn, context=CONTEXT):
+                health = source.source()
+                health['observation']['context'] = context
+                for name, item in health['components'].items():
+                    if name in ('main','torrent'):
+                        item['state'] = vpn
+                    if 'sample' in item:
+                        item['sample']['context'] = context
+                source.tick(health)
+                value = agent.tick()
+                time.sleep(1.2)
+                return value
+
+            relay.drop_next = True
+            assert tick('DOWN') == {'result':'DUPLICATE','fence':True,'retried':True}
+            beats = [r for r in relay.requests if r[0].endswith('/heartbeat')]
+            assert len(beats) == 2 and beats[0][1] == beats[1][1]
+            assert [r[3]['status'] for r in beats] == ['ACCEPTED','DUPLICATE']
+            assert all(v == {'status':'UNKNOWN'}
+                       for v in json.loads(beats[0][1])['observations'].values())
+            report('NATIVE-HTTPS-01',boundary='real TLS, session/challenge, lost ACK and identical retry')
+
+            for i in range(3):
+                assert tick('DOWN') == {'result':'ACCEPTED','fence':False,'retried':False}
+                if i < 2:
+                    assert not lab.active()
+            assert lab.active() == {'MAIN_VPN_DOWN','TORRENT_VPN_DOWN','BOTH_VPN_DOWN'}
+            report('NATIVE-HTTPS-02',boundary='three actual snapshot ticks to durable incidents')
+            assert tick('OK','f'*64)['fence'] is True
+            assert len(lab.active()) == 3
+            assert tick('OK','f'*64)['fence'] is False
+            assert len(lab.active()) == 3
+            assert tick('OK','f'*64)['fence'] is False
+            assert not lab.active()
+            assert lab.query('SELECT count(*) FROM sample_identities') == [(0,)]
+            assert lab.query('PRAGMA integrity_check') == [('ok',)]
+            report('NATIVE-HTTPS-03',boundary='native context fence and two distinct recovery samples')
+
+            lab.kill()
+            lab.launch()
+            assert tick('DOWN','f'*64)['result'] == 'UNAVAILABLE'
+            assert tick('DOWN','f'*64)['fence'] is True
+            assert not lab.active()
+            report('NATIVE-HTTPS-04',boundary='real server restart, old session refused, new fence')
+        finally:
+            if agent is not None:
+                agent.close()
+            relay.shutdown()
+            thread.join(timeout=5)
+            source.doCleanups()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--signum-root',type=Path,required=True)
+    root = parser.parse_args().signum_root.resolve()
+    manifest = json.loads((HERE/'contract/manifest.json').read_text())
+    actual = subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
+    assert actual == manifest['ordered_profile_commit']
+    sys.path.insert(0,str(root/'scripts/e2e'))
+    from system import Lab,report
+    with tempfile.TemporaryDirectory(prefix='cudy-native-https-') as directory:
+        path = Path(directory)
+        lab = Lab(path)
+        try:
+            exercise(lab,report,path)
+        finally:
+            lab.kill()
+    print('NATIVE_HTTPS_E2E_RESULT=PASS',flush=True)
+
+
+if __name__ == '__main__':
+    main()
