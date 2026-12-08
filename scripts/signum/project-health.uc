@@ -121,6 +121,213 @@ function local_frame(frame) {
     return frame;
 }
 
+// AGT-002 first slice: interactive, bounded loopback-only integration process.
+// Explicit lab opt-in, no installed service, no WAN exception, no arbitrary endpoint.
+function lab_file(path, uid, limit) {
+    let info = fs.lstat(path);
+    if (info?.type != 'file' || info.uid != uid || (info.mode & 0777) != 0600 ||
+        info.size < 1 || info.size > limit) return null;
+    let file = fs.open(path,'re');
+    if (!file) return null;
+    let raw;
+    try { raw = file.read(limit+1); }
+    catch (err) { file.close(); return null; }
+    file.close();
+    return type(raw) == 'string' && length(raw) <= limit ? raw : null;
+}
+
+function lab_write(path, raw, uid) {
+    let info = fs.lstat(path);
+    if (info != null && (info.type != 'file' || info.uid != uid ||
+        (info.mode & 0777) != 0600)) return false;
+    let file = fs.open(path,'w',0600);
+    if (!file) return false;
+    let ok = file.write(raw) == length(raw);
+    return file.close() != null && ok;
+}
+
+function lab_init() {
+    if (getenv('HG_SIGNUM_LAB') !== '1' || getenv('HG_SIGNUM_EXPORT') !== '1') return null;
+    let runtime = getenv('HG_NOTIFICATION_RUNTIME_DIR');
+    if (type(runtime) != 'string' || !match(runtime,/^\/[A-Za-z0-9_./-]+$/) ||
+        match(runtime,/(^|\/)\.\.?($|\/)/)) return null;
+    let dir = runtime + '/signum-lab';
+    let uid = fs.stat('/proc/self')?.uid;
+    let parent = fs.lstat(runtime);
+    let info = fs.lstat(dir);
+    if (type(uid) != 'int' || parent?.type != 'directory' || parent.uid != uid ||
+        (parent.mode & 0022) != 0 || info?.type != 'directory' || info.uid != uid ||
+        (info.mode & 0777) != 0700) return null;
+    let raw = lab_file(dir+'/agent.json',uid,4096);
+    let ca = lab_file(dir+'/ca.pem',uid,8192);
+    if (raw == null || ca == null) return null;
+    let cfg = json(raw);
+    if (type(cfg) != 'object' || length(keys(cfg)) != 3 ||
+        type(cfg.gateway_id) != 'string' || !match(cfg.gateway_id,/^gw_[0-9a-f]{32}$/) ||
+        type(cfg.token) != 'string' || !match(cfg.token,/^[A-Za-z0-9_-]{43}$/) ||
+        type(cfg.port) != 'int' || cfg.port < 1024 || cfg.port > 65535) return null;
+    return {dir,uid,cfg,session:null,sequence:1,boot:null,scope:null,session_until:0};
+}
+
+function lab_request(agent, operation, payload) {
+    if (!(operation in {session:true,challenge:true,heartbeat:true}) ||
+        type(payload) != 'string' || length(payload) > 8192) return null;
+    let base = agent.dir;
+    let body = base+'/request.json';
+    let config = base+'/curl.conf';
+    let options = 'url = "https://127.0.0.1:'+agent.cfg.port+'/api/v1/'+operation+'"\n' +
+        'cacert = "'+base+'/ca.pem"\n' +
+        'header = "Authorization: Bearer '+agent.cfg.token+'"\n' +
+        'header = "Content-Type: application/json"\n' +
+        'data-binary = "@'+body+'"\n';
+    let output, code;
+    try {
+        if (lab_write(body,payload,agent.uid) && lab_write(config,options,agent.uid)) {
+            // Path is allowlisted above. Credentials and payload never occur in argv.
+            let proc = fs.popen("curl -q --config '"+config+
+                "' --proto '=https' --noproxy '*' --connect-timeout 2 --max-time 5"+
+                " --max-filesize 8192 --silent --write-out '\\n%{http_code}' 2>/dev/null",'r');
+            if (proc) {
+                try { output = proc.read(8197); }
+                catch (err) {}
+                code = proc.close();
+            }
+        }
+    }
+    catch (err) {}
+    for (let path in [body,config]) {
+        let info = fs.lstat(path);
+        if (info?.type == 'file' && info.uid == agent.uid && (info.mode & 0777) == 0600)
+            fs.unlink(path);
+    }
+    if (code != 0 || type(output) != 'string' || length(output) < 5 ||
+        length(output) > 8196 || substr(output,length(output)-4,1) != '\n') return null;
+    let status = substr(output,length(output)-3);
+    if (!match(status,/^[0-9]{3}$/)) return null;
+    try {
+        return {status:int(status),body:json(substr(output,0,length(output)-4))};
+    }
+    catch (err) { return null; }
+}
+
+function lab_uptime() {
+    let raw = split(trim(fs.readfile('/proc/uptime') ?? ''),' ')[0];
+    return match(raw,/^[0-9]+\.[0-9]+$/) ? int(raw) : null;
+}
+
+function lab_response(result, size) {
+    let value = result?.body;
+    return result?.status === 200 && type(value) == 'object' &&
+        length(keys(value)) == size && value.schema_version === 1;
+}
+
+function lab_reset(agent) {
+    agent.session = null;
+    agent.scope = null;
+    agent.sequence = 1;
+    agent.session_until = 0;
+}
+
+function lab_scope(frame) {
+    let e = frame.health?.observation;
+    if (frame.health?.schema_version !== 1 || e?.schema_version !== 1 || e.valid !== true ||
+        e.boot_id !== frame.boot_id || !uuid(e.incarnation) || !hex(e.context,64) ||
+        !counter(e.sequence) || e.sequence < 1 || e.sequence > 999999999999 ||
+        !counter(e.started_uptime) || !counter(e.finished_uptime) ||
+        e.started_uptime > e.finished_uptime || e.finished_uptime-e.started_uptime > 35 ||
+        e.finished_uptime > frame.uptime_seconds || frame.uptime_seconds-e.finished_uptime >= 120)
+        return null;
+    return e.boot_id+':'+e.incarnation+':'+e.context;
+}
+
+function lab_tick(agent) {
+    let frame = local_frame({gateway_id:agent.cfg.gateway_id,gateway_version:'1.0.0-rc.3',
+        sample_profile:'ordered-v1'});
+    if (frame == null) { lab_reset(agent); return {result:'UNAVAILABLE'}; }
+    let boot = replace(frame.boot_id,/-/g,'');
+    if (agent.boot !== boot || frame.uptime_seconds >= agent.session_until) lab_reset(agent);
+    agent.boot = boot;
+    if (agent.session == null) {
+        let start = lab_uptime();
+        let reply = lab_request(agent,'session',sprintf('%J',{
+            schema_version:1,gateway_id:agent.cfg.gateway_id,boot_id:boot}));
+        let v = reply?.body;
+        if (start == null || !lab_response(reply,4) || !hex(v.session_id,64) ||
+            v.next_sequence !== 1 || !counter(v.expires_in_ms) ||
+            v.expires_in_ms <= 1000 || v.expires_in_ms > 86400000)
+            return {result:'UNAVAILABLE'};
+        agent.session = v.session_id;
+        agent.session_until = start+int(v.expires_in_ms/1000)-1;
+    }
+    let start = lab_uptime();
+    let reply = lab_request(agent,'challenge',sprintf('%J',{
+        schema_version:1,gateway_id:agent.cfg.gateway_id,session_id:agent.session,
+        sequence:agent.sequence}));
+    let v = reply?.body;
+    if (start == null || !lab_response(reply,4) || !hex(v.challenge,64) ||
+        v.sequence !== agent.sequence || !counter(v.expires_in_ms) ||
+        v.expires_in_ms <= 1000 || v.expires_in_ms > 10000) {
+        lab_reset(agent); return {result:'UNAVAILABLE'};
+    }
+    let until = start+int(v.expires_in_ms/1000)-1;
+    // Read the latest source once, after challenge. Retry uses identical serialized bytes.
+    frame = local_frame(frame);
+    let current = lab_uptime();
+    if (frame == null || replace(frame.boot_id,/-/g,'') !== boot ||
+        current == null || current >= until || current >= agent.session_until) { lab_reset(agent); return {result:'UNAVAILABLE'}; }
+    let scope = lab_scope(frame);
+    let fenced = scope == null || scope !== agent.scope;
+    frame.previous_context = fenced ? null : frame.health.observation.context;
+    frame.session_id = agent.session;
+    frame.challenge = v.challenge;
+    frame.sequence = agent.sequence;
+    let heartbeat = project(frame);
+    if (heartbeat == null) { lab_reset(agent); return {result:'UNAVAILABLE'}; }
+    let payload = sprintf('%J',heartbeat);
+    reply = lab_request(agent,'heartbeat',payload);
+    let retried = false;
+    let now = lab_uptime();
+    if (reply == null && now != null && now+5 < until && now+5 < agent.session_until) {
+        retried = true;
+        reply = lab_request(agent,'heartbeat',payload);
+    }
+    v = reply?.body;
+    if (!lab_response(reply,3) || v.sequence !== agent.sequence ||
+        !(v.status in {ACCEPTED:true,DUPLICATE:true})) {
+        lab_reset(agent); return {result:'UNAVAILABLE'};
+    }
+    // Only a valid ACK advances state or commits the context fence.
+    agent.scope = scope;
+    agent.sequence++;
+    return {result:v.status,fence:fenced,retried};
+}
+
+function lab_main() {
+    let agent = lab_init();
+    if (agent == null) return 2;
+    let lockpath = agent.dir+'/agent.lock';
+    let info = fs.lstat(lockpath);
+    if (info != null && (info.type != 'file' || info.uid != agent.uid ||
+        (info.mode & 0777) != 0600)) return 2;
+    let lock = fs.open(lockpath,'a',0600);
+    if (!lock) return 2;
+    if (lock.lock('xn') == null) { lock.close(); return 2; }
+    printf('%J\n',{result:'READY'}); fs.stdout.flush();
+    // Fixed five-byte commands, at most 32 cycles in the CI-only process.
+    for (let i=0; i<32; i++) {
+        let command = fs.stdin.read(5);
+        if (command == null || command == 'stop\n') { lock.close(); return 0; }
+        if (command != 'tick\n') { lock.close(); return 2; }
+        let result;
+        try { result = lab_tick(agent); }
+        catch (err) { lab_reset(agent); result = {result:'UNAVAILABLE'}; }
+        printf('%J\n',result); fs.stdout.flush();
+    }
+    lock.close();
+    return 0;
+}
+
+if (length(ARGV) == 1 && ARGV[0] == 'agent-lab') exit(lab_main());
 try {
     let raw = fs.stdin.read(32769);
     if (type(raw) != 'string' || length(raw) > 32768) exit(2);

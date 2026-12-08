@@ -149,6 +149,7 @@ jobs:
           set -euo pipefail
           uv sync --locked --all-groups
           uv run --locked python ../scripts/signum/cross_projection.py --signum-root "$PWD"
+          uv run --locked python ../scripts/signum/native_https.py --signum-root "$PWD"
 
       - name: Test release bundle builder
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
