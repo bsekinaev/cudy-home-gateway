@@ -169,6 +169,35 @@ function lab_init() {
     return {dir,uid,cfg,session:null,sequence:1,boot:null,scope:null,session_until:0};
 }
 
+// v1 replies are flat objects of restricted ASCII strings and unsigned integers.
+// Reject duplicates before json() can collapse them; no nested or escaped values.
+function lab_decode(raw) {
+    if (type(raw) != 'string' || length(raw) > 8192) return null;
+    raw = trim(raw);
+    if (substr(raw,0,1) != '{' || substr(raw,length(raw)-1) != '}') return null;
+    let seen = {};
+    let members = split(substr(raw,1,length(raw)-2),',');
+    if (length(members) < 2 || length(members) > 4) return null;
+    for (let member in members) {
+        let m = match(member,/^[ \t\r\n]*"([a-z_]+)"[ \t\r\n]*:[ \t\r\n]*("[A-Za-z0-9_]+"|0|[1-9][0-9]{0,15})[ \t\r\n]*$/);
+        if (m == null || m[1] in seen) return null;
+        seen[m[1]] = true;
+    }
+    try { return json(raw); }
+    catch (err) { return null; }
+}
+
+function lab_cleanup(agent) {
+    for (let name in ['request.json','curl.conf']) {
+        let path = agent.dir+'/'+name;
+        let info = fs.lstat(path);
+        if (info == null) continue;
+        if (info.type != 'file' || info.uid != agent.uid ||
+            (info.mode & 0777) != 0600 || !fs.unlink(path)) return false;
+    }
+    return true;
+}
+
 function lab_request(agent, operation, payload) {
     if (!(operation in {session:true,challenge:true,heartbeat:true}) ||
         type(payload) != 'string' || length(payload) > 8192) return null;
@@ -204,10 +233,8 @@ function lab_request(agent, operation, payload) {
         length(output) > 8196 || substr(output,length(output)-4,1) != '\n') return null;
     let status = substr(output,length(output)-3);
     if (!match(status,/^[0-9]{3}$/)) return null;
-    try {
-        return {status:int(status),body:json(substr(output,0,length(output)-4))};
-    }
-    catch (err) { return null; }
+    let value = lab_decode(substr(output,0,length(output)-4));
+    return value == null ? null : {status:int(status),body:value};
 }
 
 function lab_uptime() {
@@ -302,7 +329,7 @@ function lab_tick(agent) {
     return {result:v.status,fence:fenced,retried};
 }
 
-function lab_main() {
+function lab_main(autonomous) {
     let agent = lab_init();
     if (agent == null) return 2;
     let lockpath = agent.dir+'/agent.lock';
@@ -312,7 +339,32 @@ function lab_main() {
     let lock = fs.open(lockpath,'a',0600);
     if (!lock) return 2;
     if (lock.lock('xn') == null) { lock.close(); return 2; }
+    // Clean crash remnants only with exclusive ownership. A killed process tree
+    // must be stopped before a replacement starts; this is not process fencing.
+    if (!lab_cleanup(agent)) { lock.close(); return 2; }
     printf('%J\n',{result:'READY'}); fs.stdout.flush();
+    if (autonomous) {
+        // Two real 30-second-spaced cycles, bounded LAB run; no catch-up burst.
+        // Production supervisor and indefinite service lifecycle remain separate.
+        for (let i=0; i<2; i++) {
+            let start = lab_uptime();
+            let result;
+            try { result = lab_tick(agent); }
+            catch (err) { lab_reset(agent); result = {result:'UNAVAILABLE'}; }
+            printf('%J\n',result); fs.stdout.flush();
+            if (i == 1) break;
+            let now = lab_uptime();
+            if (start == null || now == null || now < start) { lock.close(); return 2; }
+            let delay = 30-(now-start);
+            // Seconds are floored; add one second to avoid a sub-30s interval.
+            if (delay >= 0 && system('sleep '+sprintf('%d',delay+1)) != 0) {
+                lock.close(); return 2;
+            }
+        }
+        let clean = lab_cleanup(agent);
+        lock.close();
+        return clean ? 0 : 2;
+    }
     // Fixed five-byte commands, at most 32 cycles in the CI-only process.
     for (let i=0; i<32; i++) {
         let command = fs.stdin.read(5);
@@ -327,7 +379,8 @@ function lab_main() {
     return 0;
 }
 
-if (length(ARGV) == 1 && ARGV[0] == 'agent-lab') exit(lab_main());
+if (length(ARGV) == 1 && ARGV[0] == 'agent-lab') exit(lab_main(false));
+if (length(ARGV) == 1 && ARGV[0] == 'agent-auto-lab') exit(lab_main(true));
 try {
     let raw = fs.stdin.read(32769);
     if (type(raw) != 'string' || length(raw) > 32768) exit(2);
