@@ -1,6 +1,8 @@
 """Native ucode/curl HTTPS protocol E2E; actual SIGNUM behind a loopback TLS relay."""
 import argparse
 import json
+import os
+import signal
 from pathlib import Path
 import selectors
 import ssl
@@ -9,7 +11,7 @@ import sys
 import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 
 from test_projection import CONTEXT
 from test_snapshot import SnapshotTests
@@ -26,6 +28,10 @@ class Relay(ThreadingHTTPServer):
         self.requests = []
         self.drop_next = False
         self.bad_ack_next = False
+        self.duplicate_ack_remaining = 0
+        self.block_next = False
+        self.block_entered = Event()
+        self.block_release = Event()
         super().__init__(('127.0.0.1',0),Handler)
         self.socket = context.wrap_socket(self.socket,server_side=True)
 
@@ -51,16 +57,26 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.endswith('/heartbeat') and self.server.bad_ack_next:
             self.server.bad_ack_next = False
             response = dict(response,sequence=response['sequence']+1)
+        if self.path.endswith('/heartbeat') and self.server.block_next:
+            self.server.block_next = False
+            self.server.block_entered.set()
+            self.server.block_release.wait(10)
         body = json.dumps(response).encode()
+        if self.path.endswith('/heartbeat') and self.server.duplicate_ack_remaining:
+            self.server.duplicate_ack_remaining -= 1
+            body = body[:-1]+b', "sequence": '+str(response['sequence']).encode()+b'}'
         self.send_response(status)
         self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
 
 
 class Native:
-    def __init__(self, source, lab, port, cert):
+    def __init__(self, source, lab, port, cert, mode='agent-lab'):
         directory = source.runtime/'signum-lab'
         directory.mkdir(mode=0o700,exist_ok=True)
         config = directory/'agent.json'
@@ -71,9 +87,9 @@ class Native:
         ca.chmod(0o600)
         self.directory = directory
         self.proc = subprocess.Popen(
-            ['ucode',str(HERE/'project-health.uc'),'agent-lab'],
+            ['ucode',str(HERE/'project-health.uc'),mode],
             env=source.env | {'HG_SIGNUM_LAB':'1'}, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
         )
 
     def read(self, timeout=20):
@@ -92,6 +108,12 @@ class Native:
         assert not (self.directory/'request.json').exists()
         return result
 
+    def kill_group(self):
+        assert self.proc.poll() is None
+        assert os.getpgid(self.proc.pid) == self.proc.pid
+        os.killpg(self.proc.pid,signal.SIGKILL)
+        self.proc.wait(timeout=10)
+
     def close(self):
         if self.proc.poll() is None:
             self.proc.stdin.write(b'stop\n')
@@ -99,8 +121,7 @@ class Native:
             try:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=10)
+                self.kill_group()
                 raise
         for stream in (self.proc.stdin,self.proc.stdout,self.proc.stderr):
             stream.close()
@@ -179,6 +200,12 @@ def exercise(lab, report, path):
             assert not lab.active()
             report('NATIVE-HTTPS-05',boundary='mismatched ACK cannot commit context or sequence')
 
+            relay.duplicate_ack_remaining = 2
+            assert tick('DOWN','a'*64)['result'] == 'UNAVAILABLE'
+            assert relay.duplicate_ack_remaining == 0
+            assert tick('DOWN','a'*64)['fence'] is True
+            report('NATIVE-HTTPS-07',boundary='duplicate JSON keys rejected, new fence required')
+
             agent.close()
             agent = None
             other_cert,other_key = path/'other.pem',path/'other.key'
@@ -192,6 +219,70 @@ def exercise(lab, report, path):
             assert agent.tick() == {'result':'UNAVAILABLE'}
             assert len(relay.requests) == count
             report('NATIVE-HTTPS-06',boundary='untrusted TLS certificate rejected before HTTP')
+            agent.close()
+            agent = None
+
+            # Start an actual autonomous process, no tick input.
+            source.tick(source.source())
+            agent = Native(source,lab,relay.server_address[1],cert,'agent-auto-lab')
+            assert agent.read() == {'result':'READY'}
+            assert agent.read()['fence'] is True
+            first = time.monotonic()
+            source.tick(source.source())
+            assert agent.read(timeout=40)['fence'] is False
+            elapsed = time.monotonic()-first
+            assert 29 <= elapsed <= 35, elapsed
+            agent.proc.wait(timeout=10)
+            assert agent.proc.returncode == 0
+            assert not (agent.directory/'curl.conf').exists()
+            assert not (agent.directory/'request.json').exists()
+            report('NATIVE-AUTO-01',interval_ms=round(elapsed*1000),
+                   boundary='actual 30-second autonomous cadence, natural shutdown')
+            agent.close()
+            agent = None
+
+            # Block response after actual server acceptance. Kill only this test process group.
+            relay.block_next = True
+            source.tick(source.source())
+            agent = Native(source,lab,relay.server_address[1],cert,'agent-auto-lab')
+            assert agent.read() == {'result':'READY'}
+            assert relay.block_entered.wait(10)
+            assert (agent.directory/'curl.conf').is_file()
+            assert (agent.directory/'request.json').is_file()
+            agent.kill_group()
+            relay.block_release.set()
+            agent.close()
+            agent = None
+            agent = Native(source,lab,relay.server_address[1],cert)
+            assert agent.read() == {'result':'READY'}
+            assert not (agent.directory/'curl.conf').exists()
+            assert not (agent.directory/'request.json').exists()
+            assert agent.tick()['fence'] is True
+            report('NATIVE-AUTO-02',boundary='actual process group crash, private remnants and new fence')
+
+            def rejected_start():
+                count = len(relay.requests)
+                contender = subprocess.run(
+                    ['ucode',str(HERE/'project-health.uc'),'agent-lab'],
+                    env=source.env | {'HG_SIGNUM_LAB':'1'}, input=b'tick\n',
+                    capture_output=True,timeout=10,
+                )
+                assert contender.returncode == 2 and contender.stdout == b''
+                assert len(relay.requests) == count
+
+            rejected_start()  # First owner is still alive and holds the lock.
+            assert agent.tick()['result'] == 'ACCEPTED'
+            directory = agent.directory
+            agent.close()
+            agent = None
+            victim = path/'victim'
+            victim.write_bytes(b'unchanged')
+            stale = directory/'curl.conf'
+            stale.symlink_to(victim)
+            rejected_start()
+            assert stale.is_symlink() and victim.read_bytes() == b'unchanged'
+            stale.unlink()
+            report('NATIVE-AUTO-03',boundary='exclusive owner and unsafe crash remnant refusal')
         finally:
             if agent is not None:
                 agent.close()
