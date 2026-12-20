@@ -188,10 +188,11 @@ hg_health_count_state() {
 hg_health_config_fingerprint() (
     hg_cfg="${HG_MONITOR_CONFIG_DIR:-/etc/config}"
     hg_generated="${HG_MONITOR_GENERATED_DIR:-/tmp/etc/passwall2}"
-    # Preserve the prior digest on success; a failed per-file hash must not
-    # disappear from the aggregate and accidentally become valid evidence.
+    # Include DNS and firewall policy in the same interval as role bindings.
+    # A failed per-file hash must not disappear from the aggregate.
     hg_lines="$(
-        for hg_file in "$hg_cfg/network" "$hg_cfg/passwall2" "$hg_generated"/*.json; do
+        for hg_file in "$hg_cfg/network" "$hg_cfg/passwall2" "$hg_cfg/dhcp" \
+                "$hg_cfg/firewall" "$hg_generated"/*.json; do
             if [ -f "$hg_file" ] && [ ! -L "$hg_file" ]; then
                 hg_sum="$(sha256sum "$hg_file" 2>/dev/null)" || exit 1
                 hg_sum="${hg_sum%% *}"
