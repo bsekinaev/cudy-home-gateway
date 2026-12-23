@@ -1,0 +1,68 @@
+{
+  "mode": "synthetic",
+  "now_uptime_s": 200,
+  "before": {
+    "boot": "lab-boot-canary",
+    "worker": "lab-worker-canary",
+    "context": "lab-context-canary",
+    "sample_id": "lab-sample-7",
+    "seq": 7,
+    "uptime_s": 100
+  },
+  "after": {
+    "boot": "lab-boot-canary",
+    "worker": "lab-worker-canary",
+    "context": "lab-context-canary",
+    "sample_id": "lab-sample-7",
+    "seq": 7,
+    "uptime_s": 102
+  },
+  "previous": {
+    "boot": "lab-boot-canary",
+    "worker": "lab-worker-canary",
+    "context": "lab-context-canary",
+    "sample_id": "lab-sample-6",
+    "seq": 6,
+    "end_uptime_s": 99
+  },
+  "path_receipt": {
+    "boot": "lab-boot-canary",
+    "worker": "lab-worker-canary",
+    "context": "lab-context-canary",
+    "sample_id": "lab-sample-7",
+    "seq": 7,
+    "receiver": "main",
+    "family": "ipv4",
+    "intended_hits": 1,
+    "other_hits": 0,
+    "start_uptime_s": 100,
+    "end_uptime_s": 102
+  },
+  "health": {
+    "overall_state": "OK",
+    "role_evidence": {
+      "schema_version": 1,
+      "facts": [
+        {
+          "role": "main",
+          "layer": "https",
+          "path": "socks:main",
+          "family": "ipv4",
+          "source": "lab",
+          "capability": "https-response",
+          "result": "pass",
+          "reason": "response_valid",
+          "boot": "lab-boot-canary",
+          "worker": "lab-worker-canary",
+          "context": "lab-context-canary",
+          "sample_id": "lab-sample-7",
+          "seq": 7,
+          "start_uptime_s": 100,
+          "end_uptime_s": 102,
+          "expires_uptime_s": 222,
+          "attempts": 1
+        }
+      ]
+    }
+  }
+}
