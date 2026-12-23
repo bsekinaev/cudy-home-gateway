@@ -791,11 +791,15 @@ function record_history(health, epoch, events) {
     h.last = c;
     let keep = [];
     for (let r in h.records) {
-        let recent = r.boot_id == c.boot_id && c.uptime-r.end_uptime <= 604800;
-        if (c.epoch != null && r.end_epoch != null) recent = c.epoch-r.end_epoch <= 604800;
-        if (recent) {
-            if (!r.gap) {
-                let age = r.boot_id == c.boot_id ? c.uptime-r.end_uptime : c.epoch-r.end_epoch;
+        // Use the same time domain for admission and clipping. A correction
+        // of the wall clock must not discard (or prolong) same-boot detail.
+        let age = r.boot_id == c.boot_id ? c.uptime-r.end_uptime :
+            c.epoch != null && r.end_epoch != null ? c.epoch-r.end_epoch : null;
+        // An interval ending at the left boundary contributes no detail;
+        // retaining it and clipping to zero previously marked normal expiry
+        // as corrupt/truncated on the next read.
+        if (age != null && age < 604800) {
+            if (!r.gap && age >= 0) {
                 let remove = max(0, r.seconds-(604800-age));
                 if (remove > 0) {
                     r.seconds -= remove;
