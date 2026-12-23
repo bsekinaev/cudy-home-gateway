@@ -7,6 +7,7 @@ hg_tailscale_collect() {
     HG_TAILSCALE_SERVICE_STATE='UNKNOWN'
     HG_TAILSCALE_AUTOSTART='unknown'
     HG_TAILSCALE_BACKEND_STATE='UNKNOWN'
+    HG_TAILSCALE_CONTROL_REPORT='UNKNOWN'
     HG_TAILSCALE_INTERFACE="${HG_TAILSCALE_INTERFACE:-tailscale0}"
     HG_TAILSCALE_INTERFACE_STATE='UNKNOWN'
     HG_TAILSCALE_IPV4=''
@@ -141,6 +142,19 @@ hg_tailscale_collect() {
         HG_TAILSCALE_BACKEND_STATE='UNKNOWN'
         HG_TAILSCALE_ONLINE='unknown'
         HG_TAILSCALE_EXIT_NODE_ACTIVE='unknown'
+    fi
+
+    # Only the local client's successful status self-report, not an external
+    # control/DERP probe. Ignore backend overrides when recording that source.
+    if [ "$status_json_ok" -eq 1 ] && [ "$HG_TAILSCALE_SERVICE_STATE" = 'OK' ] &&
+       [ "$HG_TAILSCALE_BACKEND_STATE" = 'Running' ] &&
+       command -v timeout >/dev/null 2>&1 &&
+       timeout --help 2>&1 | grep -q -- '-k' &&
+       timeout -k 1 1 "$init_script" running >/dev/null 2>&1; then
+        case "$HG_TAILSCALE_ONLINE" in
+            true) HG_TAILSCALE_CONTROL_REPORT='ONLINE_REPORTED' ;;
+            false) HG_TAILSCALE_CONTROL_REPORT='OFFLINE_REPORTED' ;;
+        esac
     fi
 
     if [ -n "${HG_TAILSCALE_BACKEND_OVERRIDE:-}" ]; then

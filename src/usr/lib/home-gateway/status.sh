@@ -627,6 +627,14 @@ hg_status_print_json() {
     printf '      "autostart": %s\n' "$tailscale_autostart_json"
     printf '    },\n'
     printf '    "backend_state": %s,\n' "$(hg_json_string "${HG_TAILSCALE_BACKEND_STATE:-UNKNOWN}")"
+    tailscale_control_report='UNKNOWN'
+    if [ "${HG_TAILSCALE_SERVICE_STATE:-UNKNOWN}" = OK ]; then
+        case "${HG_TAILSCALE_CONTROL_REPORT:-UNKNOWN}" in
+            ONLINE_REPORTED|OFFLINE_REPORTED) tailscale_control_report="$HG_TAILSCALE_CONTROL_REPORT" ;;
+        esac
+    fi
+    printf '    "diagnostics": {"control_self_report":%s,"derp":"UNKNOWN","remote_client":"UNKNOWN"},\n' \
+        "$(hg_json_string "$tailscale_control_report")"
     printf '    "interface": {\n'
     printf '      "name": %s,\n' "$(hg_json_string "${HG_TAILSCALE_INTERFACE:-tailscale0}")"
     printf '      "state": %s,\n' "$(hg_json_string "${HG_TAILSCALE_INTERFACE_STATE:-UNKNOWN}")"
@@ -671,6 +679,11 @@ hg_status_print_json() {
     printf '    },\n'
     printf '    "resolution": {\n'
     printf '      "state": %s,\n' "$(hg_json_string "${HG_DNS_RESOLUTION_STATE:-UNKNOWN}")"
+    case "${HG_DNS_RESOLUTION_DETAIL:-UNKNOWN}" in
+        NOT_RUN|ANSWER|NXDOMAIN|SERVFAIL) dns_resolution_detail="$HG_DNS_RESOLUTION_DETAIL" ;;
+        *) dns_resolution_detail='UNKNOWN' ;;
+    esac
+    printf '      "detail": %s,\n' "$(hg_json_string "$dns_resolution_detail")"
     printf '      "probe": %s\n' "$(hg_json_string_or_null "${HG_DNS_PROBE_DOMAIN:-}")"
     printf '    },\n'
     printf '    "upstream": {\n'

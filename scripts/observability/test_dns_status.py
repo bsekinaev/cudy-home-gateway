@@ -25,6 +25,26 @@ HG_REDMI_DNS_SOURCE=live_probe''', 'hg_status_print_json'))
             port=2004, checked_at=12345, source='live_probe', scope='profile_resolver'))
         self.assertEqual(data['redmi']['egress']['state'], 'UNKNOWN')
 
+    def test_typed_local_dns_detail_does_not_change_redmi_egress(self):
+        data = json.loads(self.shell('HG_DNS_RESOLUTION_DETAIL=SERVFAIL',
+                                     'hg_status_print_json'))
+        self.assertEqual(data['dns']['resolution']['detail'], 'SERVFAIL')
+        self.assertEqual(data['redmi']['egress']['state'], 'UNKNOWN')
+        data = json.loads(self.shell('HG_DNS_RESOLUTION_DETAIL=secret_canary',
+                                     'hg_status_print_json'))
+        self.assertEqual(data['dns']['resolution']['detail'], 'UNKNOWN')
+        self.assertNotIn('secret_canary', json.dumps(data))
+
+    def test_tailscale_report_keeps_derp_and_remote_client_unconfirmed(self):
+        for service, report, expected in [('OK', 'ONLINE_REPORTED', 'ONLINE_REPORTED'),
+                                           ('DOWN', 'ONLINE_REPORTED', 'UNKNOWN'),
+                                           ('OK', 'secret_canary', 'UNKNOWN')]:
+            data = json.loads(self.shell(
+                f'HG_TAILSCALE_SERVICE_STATE={service}; HG_TAILSCALE_CONTROL_REPORT={report}',
+                'hg_status_print_json'))
+            self.assertEqual(data['tailscale']['diagnostics'], dict(control_self_report=expected,
+                derp='UNKNOWN', remote_client='UNKNOWN'))
+
     def test_health_distinguishes_dns_failure_from_policy_ready(self):
         setup = 'HG_HEALTH_REDMI_STATE=DEGRADED; HG_REDMI_DNS_STATE=DOWN'
         self.assertEqual(self.shell(setup, 'hg_health_reason_redmi'), 'redmi_dns_failed')
