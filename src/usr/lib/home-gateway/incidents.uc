@@ -1427,7 +1427,7 @@ function validate_lan_review(input) {
         input.boot_id != expected.boot_id || type(expected.apply_uptime) != 'int' ||
         expected.apply_uptime < 0 || type(expected.deadline_uptime) != 'int' ||
         type(input.received_uptime) != 'int' || input.received_uptime < expected.apply_uptime ||
-        input.received_uptime > expected.deadline_uptime ||
+        input.received_uptime >= expected.deadline_uptime ||
         type(receipt.checks) != 'array' || length(receipt.checks) != length(targets))
         return false;
     for (let i = 0; i < length(targets); i++) {
@@ -1453,7 +1453,7 @@ function main_transaction_decision(input) {
         return 'INVALID_STATE';
     if (input.config_sha256 != tx.applied_sha256)
         return 'STOP_CONFIG_CONFLICT';
-    if (input.boot_id != tx.boot_id || input.received_uptime > tx.deadline_uptime)
+    if (input.boot_id != tx.boot_id || input.received_uptime >= tx.deadline_uptime)
         return 'ROLLBACK';
     if (input.received_uptime < tx.apply_uptime)
         return 'INVALID_STATE';
