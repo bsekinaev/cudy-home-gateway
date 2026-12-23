@@ -1,0 +1,211 @@
+{
+  "schema_version": 1,
+  "mode": "synthetic",
+  "baseline_generation": 5,
+  "observed_generation": 5,
+  "roles": [
+    {
+      "role": "MAIN",
+      "active": {
+        "locator": "node0",
+        "identity": {
+          "source": "src_fixture",
+          "protocol": "vless",
+          "endpoint": "host0.canary.test",
+          "port": 443,
+          "transport": "raw",
+          "transport_ref": "tr_fixture_v1",
+          "tls": "tls",
+          "tls_ref": "tls_fixture_v1",
+          "auth_ref": "auth_canary_v1"
+        }
+      },
+      "backups": [
+        {
+          "locator": "node1",
+          "identity": {
+            "source": "src_fixture",
+            "protocol": "vless",
+            "endpoint": "host1.canary.test",
+            "port": 443,
+            "transport": "raw",
+            "transport_ref": "tr_fixture_v1",
+            "tls": "tls",
+            "tls_ref": "tls_fixture_v1",
+            "auth_ref": "auth_canary_v1"
+          }
+        }
+      ]
+    },
+    {
+      "role": "TORRENT",
+      "active": {
+        "locator": "node2",
+        "identity": {
+          "source": "src_fixture",
+          "protocol": "vless",
+          "endpoint": "host2.canary.test",
+          "port": 443,
+          "transport": "raw",
+          "transport_ref": "tr_fixture_v1",
+          "tls": "tls",
+          "tls_ref": "tls_fixture_v1",
+          "auth_ref": "auth_canary_v1"
+        }
+      },
+      "backups": [
+        {
+          "locator": "node3",
+          "identity": {
+            "source": "src_fixture",
+            "protocol": "vless",
+            "endpoint": "host3.canary.test",
+            "port": 443,
+            "transport": "raw",
+            "transport_ref": "tr_fixture_v1",
+            "tls": "tls",
+            "tls_ref": "tls_fixture_v1",
+            "auth_ref": "auth_canary_v1"
+          }
+        }
+      ]
+    },
+    {
+      "role": "REDMI",
+      "active": {
+        "locator": "node4",
+        "identity": {
+          "source": "src_fixture",
+          "protocol": "vless",
+          "endpoint": "host4.canary.test",
+          "port": 443,
+          "transport": "raw",
+          "transport_ref": "tr_fixture_v1",
+          "tls": "tls",
+          "tls_ref": "tls_fixture_v1",
+          "auth_ref": "auth_canary_v1"
+        }
+      },
+      "backups": [
+        {
+          "locator": "node5",
+          "identity": {
+            "source": "src_fixture",
+            "protocol": "vless",
+            "endpoint": "host5.canary.test",
+            "port": 443,
+            "transport": "raw",
+            "transport_ref": "tr_fixture_v1",
+            "tls": "tls",
+            "tls_ref": "tls_fixture_v1",
+            "auth_ref": "auth_canary_v1"
+          }
+        }
+      ]
+    }
+  ],
+  "staged": [
+    {
+      "role": "REDMI",
+      "locator": "node5",
+      "label": "Canary node",
+      "state": "eligible",
+      "identity": {
+        "source": "src_fixture",
+        "protocol": "vless",
+        "endpoint": "HOST5.CANARY.TEST.",
+        "port": 443,
+        "transport": "raw",
+        "transport_ref": "tr_fixture_v1",
+        "tls": "tls",
+        "tls_ref": "tls_fixture_v1",
+        "auth_ref": "auth_canary_v1"
+      }
+    },
+    {
+      "role": "REDMI",
+      "locator": "node4",
+      "label": "Canary node",
+      "state": "eligible",
+      "identity": {
+        "source": "src_fixture",
+        "protocol": "vless",
+        "endpoint": "HOST4.CANARY.TEST.",
+        "port": 443,
+        "transport": "raw",
+        "transport_ref": "tr_fixture_v1",
+        "tls": "tls",
+        "tls_ref": "tls_fixture_v1",
+        "auth_ref": "auth_canary_v1"
+      }
+    },
+    {
+      "role": "TORRENT",
+      "locator": "node3",
+      "label": "Canary node",
+      "state": "eligible",
+      "identity": {
+        "source": "src_fixture",
+        "protocol": "vless",
+        "endpoint": "HOST3.CANARY.TEST.",
+        "port": 443,
+        "transport": "raw",
+        "transport_ref": "tr_fixture_v1",
+        "tls": "tls",
+        "tls_ref": "tls_fixture_v1",
+        "auth_ref": "auth_canary_v1"
+      }
+    },
+    {
+      "role": "TORRENT",
+      "locator": "node2",
+      "label": "Canary node",
+      "state": "eligible",
+      "identity": {
+        "source": "src_fixture",
+        "protocol": "vless",
+        "endpoint": "HOST2.CANARY.TEST.",
+        "port": 443,
+        "transport": "raw",
+        "transport_ref": "tr_fixture_v1",
+        "tls": "tls",
+        "tls_ref": "tls_fixture_v1",
+        "auth_ref": "auth_canary_v1"
+      }
+    },
+    {
+      "role": "MAIN",
+      "locator": "relocated1",
+      "label": "Renamed backup",
+      "state": "eligible",
+      "identity": {
+        "source": "src_fixture",
+        "protocol": "vless",
+        "endpoint": "HOST1.CANARY.TEST.",
+        "port": 443,
+        "transport": "raw",
+        "transport_ref": "tr_fixture_v1",
+        "tls": "tls",
+        "tls_ref": "tls_fixture_v1",
+        "auth_ref": "auth_canary_v1"
+      }
+    },
+    {
+      "role": "MAIN",
+      "locator": "relocated0",
+      "label": "Renamed",
+      "state": "eligible",
+      "identity": {
+        "source": "src_fixture",
+        "protocol": "vless",
+        "endpoint": "HOST0.CANARY.TEST.",
+        "port": 443,
+        "transport": "raw",
+        "transport_ref": "tr_fixture_v1",
+        "tls": "tls",
+        "tls_ref": "tls_fixture_v1",
+        "auth_ref": "auth_canary_v1"
+      }
+    }
+  ]
+}
