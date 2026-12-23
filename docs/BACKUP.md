@@ -206,7 +206,64 @@ coherent config/state/dedup/receipt capture, compatible build/sysupgrade behavio
 service boot, recovery from partial restore, network policy or Internet access.
 No process from the fixture runs; no LAN/WAN access, live poller or credential
 is required. Mismatched builds, power loss/kill during extraction, durable
-recovery and isolated compatible OpenWrt boot/availability/policy tests remain
-unverified. Actual hardware capture and restore are still **BLOCKED** pending
+recovery and actual target-compatible OpenWrt policy tests remain unverified.
+The later CP16-B rehearsal below separately exercises a synthetic x86 boot. Actual hardware capture and restore are still **BLOCKED** pending
 coherent-writer design, private owner-approved evidence, physical acceptance
 and explicit approval for each operation. Never use a working router as the lab.
+
+
+## CP16-B — synthetic restore and controlled reboot in disposable OpenWrt guest
+
+Opt-in `backup-restore-boot` uses the pinned 25.12.5 x86-64 kernel/rootfs/APKs,
+an independent temporary writable guest disk and two supervised cold boots;
+no NIC, shared host directories, actual owner backup or physical router.
+The host generates the deterministic public fixture from the selected Git
+blobs and runs the same CP16-A verifier. It also checks a truncated gzip and
+traversal tar under their **own** hashes, and a distinct valid backup under
+the wrong admitted hash. Only the exact approved digest may be extracted by
+the test-specific guest routine into one of its fixed empty private roots.
+
+Inside the guest the real native tar restores eleven regular content files,
+including public state samples and one harmless worker; all five expected
+symlinks are checked by target string without dereferencing; file/directory
+bytes, permissions, local ownership and exact path inventory are checked.
+Archive UID/GID are deliberately foreign; extraction uses no owner adoption.
+The synthetic worker is the only restored code executed: a separate fixture
+init service launches it after verifying the file manifest. No restored
+gateway/Telegram/PassWall/vtest init link is executed. The fixture service
+reads the restored private test state and runs under actual procd. The test
+kills its own shell after one selected file was extracted into a separate
+partial test root; the incomplete tree refuses reuse and remains unchanged
+across reboot. This **is not** SIGKILL during a tar write or a flash/power-loss
+recovery implementation.
+
+Reproduce on the verified isolated host (variables point to CP01 retained
+verified inputs; never substitute or disable pins):
+
+```sh
+python3 -B scripts/openwrt/run_vm.py \
+  --kernel "$FIXTURES/kernel.bin" --rootfs "$FIXTURES/rootfs.img.gz" \
+  --packages-directory "$FIXTURES" --ref HEAD --scenario backup-restore-boot
+```
+
+Local candidate proof: `9f718191db544a65123e6163518875ee1280b158`, full tree
+`c27e3a49060e2b35fbe6e49f39c2ddb429cd242c`, runtime subtree
+`b5006aa181c922b80761ecff710861bf789b8d94`. Report PASS 20/20; kernel and rootfs
+verified, observed different guest boot IDs, exact restored state and unrelated
+guest config unchanged before/after reboot, standalone worker autostart and
+procd availability after boot. The [sanitized local report](reports/CP16B_SYNTHETIC_RESTORE_20261224.json)
+does not authenticate itself; replay on the final integrated candidate is
+required. 70/70 host backup and 17/17 VM harness tests passed on this candidate.
+The original fixture archive digest was produced with Python 3.12.16 and zlib
+1.4; different supported compressor versions may encode the same synthetic tar
+bytes differently. Every run computes and admits its own exact compressed
+digest, and checks the same content, mode and path inventory. Do not substitute
+a different archive under a prior receipt.
+
+CP16 still **partial / NO-GO for production**. This option is not a generic
+safe restore executor and is not added to mandatory CI. Hardware/architecture,
+actual build compatibility, private coherent capture and provenance under
+writer fences, native sysupgrade hooks, actual service/role policy, interruption
+during archive write with durable recovery, and owner-approved physical
+backup restoration remain independent gates. `VERIFIED` does not mean restored;
+CP16-A/B evidence does not close `backup_snapshot_restore` for stable release.

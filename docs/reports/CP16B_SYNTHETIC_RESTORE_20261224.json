@@ -1,0 +1,53 @@
+{
+  "checks": {
+    "admitted_archive_digest": "PASS",
+    "boot_service_procd_running": "PASS",
+    "boot_service_reads_restored_state": "PASS",
+    "corrupt_refused_before_extract": "PASS",
+    "different_archive_refused_before_extract": "PASS",
+    "exact_files_modes_links_after_reboot": "PASS",
+    "exact_files_modes_links_before_reboot": "PASS",
+    "fixture_service_installed": "PASS",
+    "fixture_service_procd_running": "PASS",
+    "fixture_service_reads_restored_state": "PASS",
+    "guest_boot_changed": "PASS",
+    "interrupted_partial_no_reuse": "PASS",
+    "interrupted_partial_preserved": "PASS",
+    "native_prerequisites": "PASS",
+    "native_restore_into_empty_root": "PASS",
+    "no_overwrite_after_reboot": "PASS",
+    "repeated_restore_refused": "PASS",
+    "traversal_refused_before_extract": "PASS",
+    "unrelated_configuration_after_reboot": "PASS",
+    "unrelated_configuration_untouched": "PASS"
+  },
+  "commit": "9f718191db544a65123e6163518875ee1280b158",
+  "failed": 0,
+  "host_shared_directories": 0,
+  "kernel_sha256": "e440f082d59550072b1421f10d1a83449c6a4cf356eea5bfa9ac1306978d649b",
+  "network_devices": 0,
+  "package_sha256": {
+    "coreutils-9.9-r2.apk": "29568b586ed55f1cea0d46768c9b1f6b9274361a343092cd6f3dcd4db70d111e",
+    "coreutils-base64-9.9-r2.apk": "642725e1761db8b36623ff83217121afdafc31e9120f518cffc4120f9de6c421",
+    "coreutils-stat-9.9-r2.apk": "15b4a3577101c393bd9f9d4c404c51a77a45491b1cabf0063c72d460e098e1f0",
+    "coreutils-timeout-9.9-r2.apk": "f90cb13d985e307ec6493583282e23d0c03aeb4f200c38036857f7a2ddc39979",
+    "packages.adb": "066ad865a046d404f4296d46ff8a3fe557d03fe39364a5f0485b9efe5241973f"
+  },
+  "production_supported": false,
+  "reboot_mechanism": "GUEST_REBOOT_SUPERVISED_COLD_BOOT",
+  "rootfs_sha256": "a1cb366a0af03d0f4afbce90aed9b4db35b07140629eabf7ae21c45dc08eeb23",
+  "scenario": "backup-restore-boot",
+  "schema_version": 1,
+  "scope": "ISOLATED_X86_NOT_CUDY",
+  "status": "PASS",
+  "synthetic_backup_admission": {
+    "archive_sha256": "0363d95ddd04bd67cb920675fa5dcb10b1c729eea70c169af42d65822f266423",
+    "corrupt": "INVALID_ARCHIVE",
+    "different": "CHECKSUM_MISMATCH",
+    "good": "VERIFIED",
+    "inventory_sha256": "235b474d25c54c962ddf6008d9351d964db3011cc89e39aaf4b37b5ee1dec0b5",
+    "schema_version": 1,
+    "traversal": "INVALID_ARCHIVE_PATH"
+  },
+  "total": 20
+}
