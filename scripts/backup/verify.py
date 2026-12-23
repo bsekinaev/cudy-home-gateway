@@ -44,6 +44,18 @@ def allowed(name):
             name in ('usr/bin/gateway', 'usr/bin/home-gateway-ci-smoke', 'usr/bin/asata-udp-direct', 'usr/bin/vtest', 'root/vless-auto.sh'))
 
 
+def has_nondirectory_ancestor(paths, nondirectories):
+    nondirectories = nondirectories | set(PERSISTED_LINKS)
+    # A validated tar may list parents after children. Check the complete namespace
+    # rather than relying on header order or allowing extraction through a link.
+    for name in paths:
+        ancestors = name.split('/')[:-1]
+        if any('/'.join(ancestors[:i]) in nondirectories
+               for i in range(1, len(ancestors) + 1)):
+            return True
+    return False
+
+
 def private_read(path, limit):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as file:
@@ -65,7 +77,9 @@ def inventory(path):
         raise BackupError('INVALID_INVENTORY') from None
     require(isinstance(data, list) and 0 < len(data) <= MAX_ENTRIES and
             all(allowed(name) for name in data) and len(set(data)) == len(data), 'INVALID_INVENTORY')
-    return set(data)
+    checked = set(data)
+    require(not has_nondirectory_ancestor(checked, checked), 'INVALID_INVENTORY')
+    return checked
 
 
 def header_text(field):
@@ -142,6 +156,7 @@ def verify(path, expected_hash, required):
     require(isinstance(expected_hash, str) and re.fullmatch(r'[0-9a-f]{64}', expected_hash), 'INVALID_SHA256')
     require(isinstance(required, set) and required and len(required) <= MAX_ENTRIES and
             all(allowed(name) for name in required), 'INVALID_INVENTORY')
+    require(not has_nondirectory_ancestor(required, required), 'INVALID_INVENTORY')
     raw = private_read(path, MAX_ARCHIVE)
     require(hashlib.sha256(raw).hexdigest() == expected_hash, 'CHECKSUM_MISMATCH')
     try:
@@ -175,18 +190,19 @@ def verify(path, expected_hash, required):
                 require(0 <= member.size <= MAX_FILE and (not member.isdir() or member.size == 0), 'MEMBER_LIMIT')
                 total += member.size
                 require(total <= MAX_TOTAL, 'CONTENT_LIMIT')
+                require(name not in PERSISTED_LINKS or member.issym(), 'UNSUPPORTED_ARCHIVE_ENTRY')
                 if member.issym():
                     require(name in required and PERSISTED_LINKS.get(name) == member.linkname and member.size == 0,
                             'UNSUPPORTED_ARCHIVE_ENTRY')
                     links.add(name)
                 if member.isfile():
-                    require(name not in PERSISTED_LINKS, 'UNSUPPORTED_ARCHIVE_ENTRY')
                     contents = archive.extractfile(member)
                     require(contents is not None and len(contents.read(MAX_FILE + 1)) == member.size, 'TRUNCATED_MEMBER')
                     files.add(name)
             # tarfile can stop at an early end marker and ignore a concatenated
             # second tar. Reject any nonzero bytes after its actual parsed end.
             require(not any(plain[archive.offset:]), 'TRAILING_ARCHIVE_DATA')
+        require(not has_nondirectory_ancestor(seen, files | links), 'INVALID_ARCHIVE_PATH')
         require(required == files | links, 'INCOMPLETE_OWNER_INVENTORY')
     except BackupError:
         raise

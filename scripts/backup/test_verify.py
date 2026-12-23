@@ -283,6 +283,65 @@ class VerifyTests(unittest.TestCase):
         self.archive([('etc/config/network', b'one', tarfile.REGTYPE), ('etc/config/network', b'two', tarfile.REGTYPE)])
         with self.assertRaisesRegex(verify.BackupError, 'INVALID_ARCHIVE_PATH'): self.check()
 
+    def test_inventory_paths_cannot_descend_through_a_file_or_approved_link(self):
+        for parent in ('etc/config/network', 'etc/rc.d/S95home-gateway-telegram'):
+            with self.subTest(parent=parent):
+                child = parent + '/nested'
+                self.required = {parent, child}
+                path = self.base / 'inventory.json'
+                path.write_text(json.dumps(sorted(self.required)))
+                path.chmod(0o600)
+                with self.assertRaisesRegex(verify.BackupError, 'INVALID_INVENTORY'):
+                    verify.inventory(path)
+                self.archive([(p, b'fixture', tarfile.REGTYPE) for p in self.required])
+                with self.assertRaisesRegex(verify.BackupError, 'INVALID_INVENTORY'):
+                    self.check()
+
+    def test_archive_directories_cannot_descend_through_a_nondirectory(self):
+        # The owner inventory names only regular files and approved links. A tar
+        # directory not listed in the inventory may still be an impossible child.
+        for parent, kind in [('etc/config/network', tarfile.REGTYPE),
+                             ('etc/rc.d/S95home-gateway-telegram', tarfile.SYMTYPE)]:
+            for reverse in (False, True):
+                with self.subTest(parent=parent, reverse=reverse):
+                    self.required = {parent}
+                    p = tarfile.TarInfo(parent)
+                    p.type = kind
+                    if p.issym():
+                        p.linkname = verify.PERSISTED_LINKS[parent]
+                    else:
+                        p.size = 4
+                    d = tarfile.TarInfo(parent + '/nested')
+                    d.type = tarfile.DIRTYPE
+                    out = io.BytesIO()
+                    with tarfile.open(fileobj=out, mode='w:', format=tarfile.USTAR_FORMAT) as tar:
+                        for item in ([d, p] if reverse else [p, d]):
+                            tar.addfile(item, io.BytesIO(b'data') if item.isfile() else None)
+                    self.write(gzip.compress(out.getvalue()))
+                    with self.assertRaisesRegex(verify.BackupError, 'INVALID_ARCHIVE_PATH'):
+                        self.check()
+
+    def test_reserved_managed_link_cannot_be_an_implicit_or_explicit_directory(self):
+        for parent in verify.PERSISTED_LINKS:
+            if not parent.startswith('etc/'):
+                continue
+            with self.subTest(parent=parent):
+                child = parent + '/nested'
+                self.required = {child}
+                path = self.base / 'inventory.json'
+                path.write_text(json.dumps(sorted(self.required)))
+                path.chmod(0o600)
+                with self.assertRaisesRegex(verify.BackupError, 'INVALID_INVENTORY'):
+                    verify.inventory(path)
+                self.archive([(child, b'data', tarfile.REGTYPE)])
+                with self.assertRaisesRegex(verify.BackupError, 'INVALID_INVENTORY'):
+                    self.check()
+                self.required = {'etc/config/network'}
+                self.archive([('etc/config/network', b'data', tarfile.REGTYPE),
+                              (parent, b'', tarfile.DIRTYPE)])
+                with self.assertRaisesRegex(verify.BackupError, 'UNSUPPORTED_ARCHIVE_ENTRY'):
+                    self.check()
+
     def test_links_devices_fifo_never_accepted(self):
         for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE, tarfile.FIFOTYPE):
             self.archive([('etc/config/network', b'', kind)])

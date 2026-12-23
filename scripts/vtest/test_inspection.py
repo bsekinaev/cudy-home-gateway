@@ -384,6 +384,32 @@ os.execvp(os.environ['HG_VTEST_TEST_BUSYBOX'], [os.environ['HG_VTEST_TEST_BUSYBO
         self.assertNotIn('private-id', sent[3])
         self.assertNotIn('PRIVATE_', sent[3])
 
+    def test_header_only_files_are_not_measurement_evidence(self):
+        directory = self.results()
+        for name, header in (
+            ('latest.tsv', self.RAW_HEADER),
+            ('latest-summary.tsv', 'node_id\tname\tscore\teligible\tmedian_mbps\tmedian_latency_ms\t'
+             'success_rate_pct\tspread_pct\tfailures\tstalls\tprovider_good\tcapability\t'
+             'chatgpt_pass\topenai_pass\thttps_pass\tloc\tsource_stage\n'),
+            ('latest-capability.tsv', 'stage\tnode_id\tname\teligible\tgoogle_pass\tchatgpt_pass\t'
+             'openai_pass\thttps_pass\tloc\n'),
+            ('history/20261010-220000.tsv', self.RAW_HEADER),
+        ):
+            (directory / name).write_text(header)
+        data = self.inspect()
+        self.assertEqual(data['state'], 'UNKNOWN')
+        self.assertFalse(data['run_supported'])
+        self.assertEqual(data['latest'], dict(speed=None, summary=None, capability=None))
+        self.assertEqual(data['history'], [dict(run_id='20261010-220000', speed=None)])
+
+    def test_header_only_latest_reports_no_measurements_in_telegram(self):
+        directory = self.results()
+        (directory / 'latest.tsv').write_text(self.RAW_HEADER)
+        calls = self.poll(self.message())
+        text = next(c[3] for c in calls if c[:2] == ['telegram', 'send-message'])
+        self.assertIn('Нет читаемого отчёта', text)
+        self.assertNotIn('Замеры скорости:', text)
+
     def test_corrupt_oversized_and_symlink_results_fail_closed(self):
         directory = self.results()
         file = directory / 'latest.tsv'

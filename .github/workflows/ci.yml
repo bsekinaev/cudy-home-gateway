@@ -130,7 +130,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: bsekinaev/SIGNUM
-          ref: 0c88b0f2bebea36ed703eb45a61f941e1e70e663
+          ref: d29c3d4ea6fe090e3e0627b3fadcb67a3452344c
           path: _signum_e2e
           persist-credentials: false
 
