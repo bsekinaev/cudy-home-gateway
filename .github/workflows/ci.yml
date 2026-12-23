@@ -240,6 +240,22 @@ jobs:
           apt-cache "${opts[@]}" policy qemu-system-x86 e2fsprogs
           sudo apt-get "${opts[@]}" install -y qemu-system-x86 e2fsprogs
           dpkg-query -W qemu-system-x86 e2fsprogs
+      - name: Reject unsigned Ubuntu repository fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/repo/dists/noble" "$work/lists/partial" "$work/archives/partial"
+          printf 'Origin: synthetic-test\nSuite: noble\nCodename: noble\n' > "$work/repo/dists/noble/Release"
+          printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] file:%s/repo noble main\n' "$work" > "$work/test.list"
+          opts=(-o "Dir::Etc::sourcelist=$work/test.list" -o 'Dir::Etc::sourceparts=-' -o "Dir::State::lists=$work/lists" -o "Dir::Cache::archives=$work/archives" -o 'APT::Update::Error-Mode=any')
+          if LC_ALL=C apt-get "${opts[@]}" update > "$work/log" 2>&1; then
+            echo 'ERROR: unsigned test repository accepted'
+            exit 1
+          fi
+          grep -F 'is not signed' "$work/log"
+          echo 'Unsigned test repository rejected as expected'
       - name: Fetch public immutable inputs and pinned signed repository
         shell: bash
         run: |
