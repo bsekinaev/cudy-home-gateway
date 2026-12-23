@@ -343,7 +343,7 @@ def inject(image, workspace, commit, packages, scenario):
                 put('/opt/hg-vm-lab/series-b.tar.gz',next((workspace/'series-b').glob('*.tar.gz')).read_bytes(),0o600)
                 metadata['fixture_commit']=fixture_commit
             (workspace/'series-fixture.json').write_text(json.dumps(metadata))
-    guest={'owner-update':'guest-owner-update.sh','retirement-reboot':'guest-retirement.sh','rc-b-crash-apply':'guest-rc-b-crash-apply.sh','rc-b-crash-restore':'guest-rc-b-crash-restore.sh','rc-b-root-cycle':'guest-rc-b.sh', 'baseline':'guest-smoke.sh', 'legacy-snapshot':'guest-snapshot.sh', 'candidate-snapshot':'guest-candidate.sh', 'overlay-identity':'guest-overlay.sh', 'runtime-cycle':'guest-runtime.sh', 'runtime-crash-apply':'guest-crash-apply.sh', 'runtime-crash-restore':'guest-crash-restore.sh', 'runtime-crash-phase':'guest-crash-phase.sh', 'rc-a-package':'guest-rc-a.sh', 'control-cycle':'guest-controls.sh', 'service-cycle':'guest-service-cycle.sh'}[scenario]
+    guest={'main-service-hold':'guest-main-service-hold.sh','main-restore-ack-gap':'guest-main-restore-ack-gap.sh','owner-update':'guest-owner-update.sh','retirement-reboot':'guest-retirement.sh','rc-b-crash-apply':'guest-rc-b-crash-apply.sh','rc-b-crash-restore':'guest-rc-b-crash-restore.sh','rc-b-root-cycle':'guest-rc-b.sh', 'baseline':'guest-smoke.sh', 'legacy-snapshot':'guest-snapshot.sh', 'candidate-snapshot':'guest-candidate.sh', 'overlay-identity':'guest-overlay.sh', 'runtime-cycle':'guest-runtime.sh', 'runtime-crash-apply':'guest-crash-apply.sh', 'runtime-crash-restore':'guest-crash-restore.sh', 'runtime-crash-phase':'guest-crash-phase.sh', 'rc-a-package':'guest-rc-a.sh', 'control-cycle':'guest-controls.sh', 'service-cycle':'guest-service-cycle.sh'}[scenario]
     if requested_scenario in ('owner-series', 'owner-monitor', 'owner-wan'): guest = 'guest-owner-series.sh'
     smoke = git('show', commit + ':scripts/openwrt/' + guest)
     if requested_scenario in ('owner-series', 'owner-monitor', 'owner-wan'):
@@ -479,7 +479,7 @@ def main():
     parser.add_argument('--bios', type=Path)
     parser.add_argument('--packages-directory', type=Path, required=True, help='Pinned official stat/timeout APKs, installed offline only in guest')
     parser.add_argument('--ref', default='HEAD')
-    parser.add_argument('--scenario', choices=('owner-wan', 'owner-monitor', 'owner-series', 'owner-update', 'rc-b-crash-apply', 'rc-b-crash-restore', 'retirement-reboot', 'rc-b-root-cycle', 'baseline', 'legacy-snapshot', 'candidate-snapshot', 'overlay-identity', 'runtime-cycle', 'runtime-crash-apply', 'runtime-crash-restore', 'runtime-crash-phase', 'rc-a-package', 'control-cycle', 'service-cycle'), default='baseline')
+    parser.add_argument('--scenario', choices=('main-service-hold', 'main-restore-ack-gap', 'owner-wan', 'owner-monitor', 'owner-series', 'owner-update', 'rc-b-crash-apply', 'rc-b-crash-restore', 'retirement-reboot', 'rc-b-root-cycle', 'baseline', 'legacy-snapshot', 'candidate-snapshot', 'overlay-identity', 'runtime-cycle', 'runtime-crash-apply', 'runtime-crash-restore', 'runtime-crash-phase', 'rc-a-package', 'control-cycle', 'service-cycle'), default='baseline')
     parser.add_argument('--diagnostic-log', type=Path, help='Private local diagnostic only; never CI artifact')
     args = parser.parse_args()
     try: report = run(args)

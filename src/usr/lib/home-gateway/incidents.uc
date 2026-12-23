@@ -1632,7 +1632,8 @@ function review_applied_main_fixture(current, target, watch) {
 function advance_main_fixture(mode, path, current, snapshot, candidate) {
     // Only the disposable fixture uses these writes. No production apply entry point.
     let temporary_fixture = match(STATE_DIR, /^\/tmp\/hg-main-fixture\.[a-zA-Z0-9_]+$/) != null;
-    let isolated_vm = trim(fs.readfile('/etc/hg-disposable-vm') ?? '') == 'HG_NETWORKLESS_OPENWRT_VM_V1' &&
+    let vm_marker = fs.lstat('/etc/hg-disposable-vm') != null;
+    let isolated_vm = vm_marker && trim(fs.readfile('/etc/hg-disposable-vm') ?? '') == 'HG_NETWORKLESS_OPENWRT_VM_V1' &&
         trim(run_command('/bin/uname -m').output) == 'x86_64';
     let persistent_fixture = STATE_DIR == '/etc/hg-vm-lab/main-boot-fixture' && isolated_vm;
     if ((!temporary_fixture && !persistent_fixture) || current?.candidate_sha256 == null)
@@ -1640,6 +1641,38 @@ function advance_main_fixture(mode, path, current, snapshot, candidate) {
     let target = STATE_DIR + '/fixture-passwall2';
     if (getenv('HG_MAIN_CONFIG_FILE') != target)
         return 70;
+
+    let declared_service = index(keys(current), 'fixture_service') >= 0;
+    let selected_service = getenv('HG_MAIN_FIXTURE_PROCD');
+    let valid_selector = selected_service == null || index([ '0', '1' ], selected_service) >= 0;
+    let requested_service = selected_service === '1';
+    let fresh = current.phase == 'PREPARED';
+    let pending_service = current.fixture_service === true &&
+        index([ 'APPLYING', 'RESTORING' ], current.phase) >= 0;
+    // Missing is not null or false. A historical non-VM bytes-only fixture
+    // may omit this field, but an interrupted service-capable VM cannot
+    // infer the previous mode from a missing flag or today's environment.
+    let uncertain_mode = !valid_selector ||
+        (declared_service && type(current.fixture_service) != 'bool') ||
+        (!declared_service && !fresh && (vm_marker || requested_service)) ||
+        (current.fixture_service === true && !isolated_vm) ||
+        (current.fixture_service === false && requested_service) ||
+        (fresh && declared_service && current.fixture_service !== requested_service);
+    if (pending_service || uncertain_mode) {
+        // Durable pending reserves a possible effect, even when the expected
+        // bytes and an unbound loaded hash agree. Preserve the journal and
+        // refuse both directions, including after deadline or an env change.
+        let known_config = main_snapshot_matches(target, current.before_sha256) ||
+            main_snapshot_matches(target, current.candidate_sha256);
+        printf('%J\n', { schema_version: 1, status: 'HOLD',
+            reason: known_config ? 'SERVICE_UNCONFIRMED' : 'STOP_CONFIG_CONFLICT',
+            phase: current.phase });
+        return 75;
+    }
+    // Normalize legacy, demonstrably non-service fixture mode in memory;
+    // the next allowed journal transition persists it under the same lock.
+    if (!declared_service && !fresh)
+        current.fixture_service = false;
 
     let watch = mode == 'fixture-watch';
     if (watch && current.phase == 'COMMITTED')
@@ -1694,11 +1727,11 @@ function advance_main_fixture(mode, path, current, snapshot, candidate) {
         if (match(window, /^[0-9]{1,2}$/) == null || int(window) < 1 || int(window) > 30)
             return 70;
         current.deadline_uptime = uptime + int(window);
-        if (getenv('HG_MAIN_FIXTURE_PROCD') == '1') {
-            if (!isolated_vm)
-                return 70;
-            current.fixture_service = true;
-        }
+        if (requested_service && !isolated_vm)
+            return 70;
+        // Bind mode to the operation, including the absence of service
+        // effects. A later environment toggle cannot reinterpret this.
+        current.fixture_service = requested_service;
     }
     if (!persist_main_fixture_phase(path, current, pending))
         return 70;

@@ -263,6 +263,7 @@ state=$1
 mkdir -p "$state/inspection"
 cp "$state/fixture-passwall2" "$state/inspection/passwall2"
 node=$(uci -q -c "$state/inspection" get passwall2.socks_P8ART.node)
+printf '%s\n' "$node" >> "$state/fixture-worker-starts"
 if [ "$node" = trial_node ] && [ -f "$state/reject-trial" ]; then exit 1; fi
 printf '%s\n' "$node" > "$state/fixture-service-node"
 sha256sum "$state/inspection/passwall2" | cut -d ' ' -f1 > "$state/fixture-service-hash"
@@ -274,10 +275,20 @@ WORKER
         touch "$main_fixture/reject-trial"
         HG_MAIN_FIXTURE_PROCD=1 main_intent transaction-fixture-apply || result=$?
         phase=$(json_value "$main_fixture/main-intent.json" data.phase)
-        if [ "$result" -eq 70 ] && [ "$phase" = APPLYING ] &&
-            main_intent transaction-fixture-watch &&
-            [ "$(cat "$main_fixture/fixture-service-node")" = old_node ] &&
-            cmp "$main_fixture/fixture-passwall2" /etc/config/passwall2; then
+        # The worker actually started and then rejected trial. Missing load
+        # hash is not proof no effect happened. Preserve durable APPLYING and
+        # fail closed instead of silently issuing an opposite restart.
+        local held=0
+        cp "$main_fixture/main-intent.json" "$main_fixture/pending-before-watch"
+        cp "$main_fixture/fixture-worker-starts" "$main_fixture/starts-before-watch"
+        main_intent transaction-fixture-watch > "$main_fixture/hold.json" || held=$?
+        if [ "$result" -eq 70 ] && [ "$phase" = APPLYING ] && [ "$held" -eq 75 ] &&
+            [ "$(json_value "$main_fixture/hold.json" data.status)" = HOLD ] &&
+            [ "$(json_value "$main_fixture/hold.json" data.reason)" = SERVICE_UNCONFIRMED ] &&
+            grep -Fxq trial_node "$main_fixture/starts-before-watch" &&
+            cmp -s "$main_fixture/starts-before-watch" "$main_fixture/fixture-worker-starts" &&
+            cmp -s "$main_fixture/pending-before-watch" "$main_fixture/main-intent.json" &&
+            cmp "$main_fixture/fixture-passwall2" "$main_fixture/main-intent.candidate"; then
             result=0
         else
             result=1
