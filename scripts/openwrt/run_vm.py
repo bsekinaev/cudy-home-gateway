@@ -22,11 +22,11 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 KERNEL_SHA = 'e440f082d59550072b1421f10d1a83449c6a4cf356eea5bfa9ac1306978d649b'
 PACKAGE_SHA = {
-    'coreutils-base64-9.9-r2.apk': '5f8e6073e8074515830789aff5adb5601447468b62643016fd277ec3dd7e16f4',
-    'packages.adb': 'd0fe864ac61705f34e401099719ea3cf37625912eb3d54260a7cbcdcc8ae9126',
-    'coreutils-9.9-r2.apk': 'fe275266eb3d917162986bad82d2d74bc3763db9f497a584b77215e40e53f158',
-    'coreutils-stat-9.9-r2.apk': '8efa0a3c4e54ef0b91dd6176f494567b0732b550672185aaff2f1e9cf3122ba2',
-    'coreutils-timeout-9.9-r2.apk': '5a9d7cbff353150164ba6e61457b65c699c5f94a62c3eb48606a6b4c6abf7257',
+    'coreutils-base64-9.9-r2.apk': '642725e1761db8b36623ff83217121afdafc31e9120f518cffc4120f9de6c421',
+    'packages.adb': '066ad865a046d404f4296d46ff8a3fe557d03fe39364a5f0485b9efe5241973f',
+    'coreutils-9.9-r2.apk': '29568b586ed55f1cea0d46768c9b1f6b9274361a343092cd6f3dcd4db70d111e',
+    'coreutils-stat-9.9-r2.apk': '15b4a3577101c393bd9f9d4c404c51a77a45491b1cabf0063c72d460e098e1f0',
+    'coreutils-timeout-9.9-r2.apk': 'f90cb13d985e307ec6493583282e23d0c03aeb4f200c38036857f7a2ddc39979',
 }
 ROOTFS_SHA = 'a1cb366a0af03d0f4afbce90aed9b4db35b07140629eabf7ae21c45dc08eeb23'
 RESULT = re.compile(r'^HGVM_RESULT=(PASS|FAIL) TOTAL=([0-9]+) FAILED=([0-9]+) SCOPE=ISOLATED_X86_NOT_CUDY$', re.M)

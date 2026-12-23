@@ -206,7 +206,62 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  cp01-inputs:
+    name: Authenticate immutable OpenWrt LAB inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}
+    steps:
+      - name: Checkout exactly the reviewed candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.HG_CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Prepare and authenticate the feed before starting any VM
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HG_CANDIDATE_SHA"
+          test "$(id -u)" -ne 0
+          for tool in python3 gpg tar zstd debugfs; do command -v "$tool" >/dev/null; done
+          python3 -B -m unittest discover -s tests -p test_cp01_feed.py -v
+          python3 -B scripts/openwrt/prepare_cp01_feed.py --output "$RUNNER_TEMP/cp01-inputs" \
+            --native --historical-index scripts/openwrt/fixtures/packages.adb
+      - name: Seal the verified inputs in a public receipt (hashes only)
+        id: seal
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          receipt="$RUNNER_TEMP/cp01-public-receipt"
+          mkdir "$receipt"
+          cd "$RUNNER_TEMP/cp01-inputs"
+          # The native verifier alone emits this log. Publish only its digest;
+          # keep all upstream binaries, signatures, key archives and raw logs off the artifact.
+          test -s native-receipt.jsonl
+          find . -maxdepth 1 -type f ! -name native-receipt.jsonl -printf '%f\0' |
+            sort -z | xargs -0r sha256sum -- > "$receipt/SHA256SUMS"
+          test -s "$receipt/SHA256SUMS"
+          sha256sum --check --strict "$receipt/SHA256SUMS"
+          manifest_sha=$(sha256sum "$receipt/SHA256SUMS" | cut -d' ' -f1)
+          printf 'manifest_sha256=%s\n' "$manifest_sha" >> "$GITHUB_OUTPUT"
+          printf '{"candidate":"%s","manifest_sha256":"%s","native":"PASS","native_log_sha256":"%s"}\n' \
+            "$HG_CANDIDATE_SHA" "$manifest_sha" "$(sha256sum native-receipt.jsonl | cut -d' ' -f1)" > "$receipt/provenance.json"
+      - name: Keep only the public verification receipt for this run
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cp01-receipt-${{ env.HG_CANDIDATE_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cp01-public-receipt/SHA256SUMS
+            ${{ runner.temp }}/cp01-public-receipt/provenance.json
+          if-no-files-found: error
+          retention-days: 3
+
   isolated-openwrt:
+    needs: cp01-inputs
     name: Networkless OpenWrt procd and reboot smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -256,19 +311,33 @@ jobs:
           fi
           grep -F 'is not signed' "$work/log"
           echo 'Unsigned test repository rejected as expected'
-      - name: Fetch public immutable inputs and pinned signed repository
+      - name: Require this run's authenticated input artifact ID and manifest
         shell: bash
+        env:
+          CP01_ID: ${{ needs.cp01-inputs.outputs.artifact_id }}
+          CP01_MANIFEST: ${{ needs.cp01-inputs.outputs.manifest_sha256 }}
         run: |
           set -euo pipefail
-          mkdir vm-inputs
-          curl --fail --location --retry 3 https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/openwrt-25.12.5-x86-64-generic-kernel.bin -o vm-inputs/kernel.bin
-          curl --fail --location --retry 3 https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/openwrt-25.12.5-x86-64-generic-ext4-rootfs.img.gz -o vm-inputs/rootfs.img.gz
-          cp scripts/openwrt/fixtures/packages.adb vm-inputs/packages.adb
-          for name in coreutils-9.9-r2.apk coreutils-base64-9.9-r2.apk coreutils-stat-9.9-r2.apk coreutils-timeout-9.9-r2.apk; do
-            curl --fail --location --retry 3 "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/packages/$name" -o "vm-inputs/$name"
-          done
-          # run_vm validates every fixed SHA before opening QEMU. The signed public
-          # repository index is vendored byte-for-byte; never refresh its pin silently.
+          [[ "$CP01_ID" =~ ^[1-9][0-9]*$ && "$CP01_MANIFEST" =~ ^[0-9a-f]{64}$ ]]
+      - name: Download the exact public receipt from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.cp01-inputs.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/cp01-public-receipt
+      - name: Fetch from official origins and match the native preflight receipt
+        shell: bash
+        env:
+          CP01_MANIFEST: ${{ needs.cp01-inputs.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/cp01-public-receipt"
+          (cd "$receipt"; printf '%s  SHA256SUMS\n' "$CP01_MANIFEST" | sha256sum --check --strict -)
+          jq -e --arg sha "$HG_CANDIDATE_SHA" --arg digest "$CP01_MANIFEST" \
+            '.candidate == $sha and .manifest_sha256 == $digest and .native == "PASS" and (.native_log_sha256 | test("^[0-9a-f]{64}$"))' \
+            "$receipt/provenance.json" > /dev/null
+          python3 -B scripts/openwrt/prepare_cp01_feed.py --output vm-inputs
+          (cd vm-inputs; sha256sum --check --strict "$receipt/SHA256SUMS")
       - name: Run synthetic native restore, procd actions and reboot admission
         shell: bash
         run: |
@@ -314,6 +383,7 @@ jobs:
           retention-days: 30
 
   native-crash:
+    needs: cp01-inputs
     name: Native crash recovery (${{ matrix.scenario }})
     runs-on: ubuntu-24.04
     # Retirement scenario exercises two full transactions plus SIGKILL/reboot.
@@ -357,17 +427,33 @@ jobs:
           apt-cache "${opts[@]}" policy qemu-system-x86 e2fsprogs
           sudo apt-get "${opts[@]}" install -y qemu-system-x86 e2fsprogs
           dpkg-query -W qemu-system-x86 e2fsprogs
-      - name: Fetch and verify immutable public VM inputs
+      - name: Require this run's authenticated input artifact ID and manifest
         shell: bash
+        env:
+          CP01_ID: ${{ needs.cp01-inputs.outputs.artifact_id }}
+          CP01_MANIFEST: ${{ needs.cp01-inputs.outputs.manifest_sha256 }}
         run: |
           set -euo pipefail
-          mkdir vm-inputs
-          curl --fail --location --retry 3 https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/openwrt-25.12.5-x86-64-generic-kernel.bin -o vm-inputs/kernel.bin
-          curl --fail --location --retry 3 https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/openwrt-25.12.5-x86-64-generic-ext4-rootfs.img.gz -o vm-inputs/rootfs.img.gz
-          cp scripts/openwrt/fixtures/packages.adb vm-inputs/packages.adb
-          for name in coreutils-9.9-r2.apk coreutils-base64-9.9-r2.apk coreutils-stat-9.9-r2.apk coreutils-timeout-9.9-r2.apk; do
-            curl --fail --location --retry 3 "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/packages/$name" -o "vm-inputs/$name"
-          done
+          [[ "$CP01_ID" =~ ^[1-9][0-9]*$ && "$CP01_MANIFEST" =~ ^[0-9a-f]{64}$ ]]
+      - name: Download the exact public receipt from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.cp01-inputs.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/cp01-public-receipt
+      - name: Fetch from official origins and match the native preflight receipt
+        shell: bash
+        env:
+          CP01_MANIFEST: ${{ needs.cp01-inputs.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/cp01-public-receipt"
+          (cd "$receipt"; printf '%s  SHA256SUMS\n' "$CP01_MANIFEST" | sha256sum --check --strict -)
+          jq -e --arg sha "$HG_CANDIDATE_SHA" --arg digest "$CP01_MANIFEST" \
+            '.candidate == $sha and .manifest_sha256 == $digest and .native == "PASS" and (.native_log_sha256 | test("^[0-9a-f]{64}$"))' \
+            "$receipt/provenance.json" > /dev/null
+          python3 -B scripts/openwrt/prepare_cp01_feed.py --output vm-inputs
+          (cd vm-inputs; sha256sum --check --strict "$receipt/SHA256SUMS")
       - name: Run actual SIGKILL and guest reboot recovery
         shell: bash
         env:
@@ -381,7 +467,18 @@ jobs:
           git clone --quiet --no-hardlinks . "$clean/source"
           git -C "$clean/source" checkout --quiet --detach "$HG_VM_SHA"
           test "$(git -C "$clean/source" rev-parse HEAD)" = "$HG_VM_SHA"
-          python3 "$clean/source/scripts/openwrt/run_vm.py" --kernel "$GITHUB_WORKSPACE/vm-inputs/kernel.bin" --rootfs "$GITHUB_WORKSPACE/vm-inputs/rootfs.img.gz" --packages-directory "$GITHUB_WORKSPACE/vm-inputs" --ref "$HG_VM_SHA" --scenario "$HG_SCENARIO" > vm-crash-report.json || { cat vm-crash-report.json; exit 1; }
+          driver=("$clean/source/scripts/openwrt/run_vm.py")
+          case "$HG_SCENARIO" in
+            owner-monitor|owner-wan)
+              driver=(scripts/openwrt/run_historical_lab.py --source "$clean/source" --candidate-ref "$HG_CANDIDATE_SHA")
+              ;;
+          esac
+          python3 -B "${driver[@]}" --kernel "$GITHUB_WORKSPACE/vm-inputs/kernel.bin" --rootfs "$GITHUB_WORKSPACE/vm-inputs/rootfs.img.gz" --packages-directory "$GITHUB_WORKSPACE/vm-inputs" --ref "$HG_VM_SHA" --scenario "$HG_SCENARIO" > vm-crash-report.json || { cat vm-crash-report.json; exit 1; }
+          case "$HG_SCENARIO" in
+            owner-monitor|owner-wan)
+              jq -e --arg candidate "$HG_CANDIDATE_SHA" --arg product "$HG_VM_SHA" '.historical_lab.input_policy_commit == $candidate and .historical_lab.product_commit == $product' vm-crash-report.json >/dev/null
+              ;;
+          esac
           jq -e --arg sha "$HG_VM_SHA" --arg scenario "$HG_SCENARIO" '.commit == $sha and .scenario == $scenario and .status == "PASS"' vm-crash-report.json >/dev/null
           cat vm-crash-report.json
       - name: Upload public report only

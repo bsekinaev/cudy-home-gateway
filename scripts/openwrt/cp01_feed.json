@@ -1,0 +1,64 @@
+{
+  "id": "openwrt-25.12.5-x86_64-cp01-20261223",
+  "inputs": {
+    "coreutils-9.9-r2.apk": {
+      "bytes": 724,
+      "sha256": "29568b586ed55f1cea0d46768c9b1f6b9274361a343092cd6f3dcd4db70d111e",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/packages/coreutils-9.9-r2.apk"
+    },
+    "coreutils-base64-9.9-r2.apk": {
+      "bytes": 17537,
+      "sha256": "642725e1761db8b36623ff83217121afdafc31e9120f518cffc4120f9de6c421",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/packages/coreutils-base64-9.9-r2.apk"
+    },
+    "coreutils-stat-9.9-r2.apk": {
+      "bytes": 50442,
+      "sha256": "15b4a3577101c393bd9f9d4c404c51a77a45491b1cabf0063c72d460e098e1f0",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/packages/coreutils-stat-9.9-r2.apk"
+    },
+    "coreutils-timeout-9.9-r2.apk": {
+      "bytes": 18885,
+      "sha256": "f90cb13d985e307ec6493583282e23d0c03aeb4f200c38036857f7a2ddc39979",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/packages/coreutils-timeout-9.9-r2.apk"
+    },
+    "openwrt-25.12.5-x86-64-generic-ext4-rootfs.img.gz": {
+      "bytes": 7527510,
+      "sha256": "a1cb366a0af03d0f4afbce90aed9b4db35b07140629eabf7ae21c45dc08eeb23",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/openwrt-25.12.5-x86-64-generic-ext4-rootfs.img.gz"
+    },
+    "openwrt-25.12.5-x86-64-generic-kernel.bin": {
+      "bytes": 5686272,
+      "sha256": "e440f082d59550072b1421f10d1a83449c6a4cf356eea5bfa9ac1306978d649b",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/openwrt-25.12.5-x86-64-generic-kernel.bin"
+    },
+    "openwrt-keyring-2025.12.10~f0670054.tar.zst": {
+      "bytes": 85853,
+      "sha256": "a8e0c09678109c576a54ed5101ac83131015533da899c10d9e276c200cf97b1b",
+      "url": "https://sources.openwrt.org/openwrt-keyring-2025.12.10~f0670054.tar.zst"
+    },
+    "packages.adb": {
+      "bytes": 747358,
+      "sha256": "066ad865a046d404f4296d46ff8a3fe557d03fe39364a5f0485b9efe5241973f",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/packages/packages.adb"
+    },
+    "packages.adb.asc": {
+      "bytes": 299,
+      "sha256": "aaac2affd86a8b41b1f072ca8e6ce2e6f15bd594cba3579f9b79407426188570",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/packages/packages.adb.asc"
+    },
+    "sha256sums": {
+      "bytes": 188579,
+      "sha256": "0787db220cdc4a2e2d0ba8c19e8e28f2ee88e67d464a159e78974e323824d5b5",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/sha256sums"
+    },
+    "sha256sums.asc": {
+      "bytes": 299,
+      "sha256": "a022c63dfc0cc03d015f9ac84249d3e28dc48b2b36c9af7e302ee5b493ce009a",
+      "url": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/sha256sums.asc"
+    }
+  },
+  "release_pgp_signer": "92C561DE55AE6552F3C736B82B0151090606D1D9",
+  "release_pgp_primary": "8A8BC12F46B836C0F9CDB36F1D53D1877742E911",
+  "expected_guest_apk_key_sha256": "27d61d827d64ccf2f46dce5f52aec6279404d4a00686dafb22f52f3b4ee675f8",
+  "keyring_recipe": "https://github.com/openwrt/openwrt/blob/v25.12.5/package/system/openwrt-keyring/Makefile"
+}

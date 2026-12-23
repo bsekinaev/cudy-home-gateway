@@ -448,10 +448,11 @@ hg_health_collect() {
                 break
                 ;;
             DEGRADED)
-                [ "$HG_HEALTH_OVERALL_STATE" = 'OK' ] && HG_HEALTH_OVERALL_STATE='DEGRADED'
+                # DOWN already ended the loop; DEGRADED dominates any other state.
+                HG_HEALTH_OVERALL_STATE='DEGRADED'
                 ;;
             UNKNOWN)
-                [ "$HG_HEALTH_OVERALL_STATE" = 'OK' ] && HG_HEALTH_OVERALL_STATE='UNKNOWN'
+                [ "$HG_HEALTH_OVERALL_STATE" = 'DEGRADED' ] || HG_HEALTH_OVERALL_STATE='UNKNOWN'
                 ;;
             MAINTENANCE)
                 [ "$HG_HEALTH_OVERALL_STATE" = 'OK' ] && HG_HEALTH_OVERALL_STATE='MAINTENANCE'
