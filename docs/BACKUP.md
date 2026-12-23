@@ -167,3 +167,46 @@ Active post-commit corruption возвращает COMMITTED_INTEGRITY_ERROR (co
 true, integrity_error true, CLI failure), не cleanup-only success; старые
 archive copies не удаляются. Partial cleanup retries retain cleanup_pending.
 57 backup tests PASS, без router restore claim.
+
+
+## CP16-A — static synthetic restore rehearsal (P0 HG-103, partial)
+
+This is the third CP16 track, **not** HGDEPLOY2 or MAIN transaction rollback.
+The host-only verifier now rejects impossible namespace trees: a regular file or
+known symlink cannot be an ancestor of another inventory/member path (including
+a directory, regardless of tar order). A reserved persisted symlink path may
+not be replaced by an explicit or implied directory. Inventory collisions refuse
+with INVALID_INVENTORY, archive tree collisions with INVALID_ARCHIVE_PATH;
+an explicit directory at a reserved link path gives UNSUPPORTED_ARCHIVE_ENTRY.
+The existing five mappings and all legitimate owner inventory checks are unchanged.
+
+`scripts/backup/test_lab_restore.py` creates a public synthetic source, then makes
+a real BusyBox gzip/tar, verifies it and extracts matching-hash bytes **only into
+a fresh test-owned empty directory** under one private TemporaryDirectory. It has
+no CLI restore path or user-supplied archive. Actual filesystem assertions cover
+nine regular files (byte-identical including state samples, modes 0600/0700/0755),
+all five allowed symlink target strings, directory tree and modes, local ownership
+in the test environment, and no additional inventory members. It never follows an
+approved absolute vtest link or executes restored files. Repeat into a nonempty
+destination, symlink destination, corrupt bytes and an matching-checksum
+unsafe path fixture all refuse before extraction. No existing source or archive
+is overwritten by restoration.
+
+Reproduce with repository-pinned BusyBox in an isolated Linux test environment:
+```sh
+python3 -B -m unittest discover -s scripts/backup -p 'test_lab_restore.py' -v
+python3 -B -m unittest discover -s scripts/backup -p 'test_*.py' -v
+```
+
+The test helper is not a reusable restore engine and must not be pointed at real
+backups or installed on a router. A VERIFIED receipt still has
+`restore_supported=false` and `transaction_consistent=false`. A test pass proves
+only synthetic static file restoration, not snapshot authenticity/completeness,
+coherent config/state/dedup/receipt capture, compatible build/sysupgrade behavior,
+service boot, recovery from partial restore, network policy or Internet access.
+No process from the fixture runs; no LAN/WAN access, live poller or credential
+is required. Mismatched builds, power loss/kill during extraction, durable
+recovery and isolated compatible OpenWrt boot/availability/policy tests remain
+unverified. Actual hardware capture and restore are still **BLOCKED** pending
+coherent-writer design, private owner-approved evidence, physical acceptance
+and explicit approval for each operation. Never use a working router as the lab.
