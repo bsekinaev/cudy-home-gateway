@@ -1301,7 +1301,8 @@ function auto_evidence_reason(input) {
             let sample = c?.sample;
             if (!valid_sample(c, scope) || sample.valid !== true || sample.source != 'live_probe' ||
                 sample.id != `${scope.boot_id}:${scope.incarnation}:${scope.sequence}:${name}` ||
-                sample.checked_uptime != scope.finished_uptime || sample.expires_uptime < input.now_uptime)
+                sample.checked_uptime != scope.finished_uptime ||
+                sample.expires_uptime - sample.checked_uptime !== 120 || input.now_uptime >= sample.expires_uptime)
                 return 'stale_or_unbound_sample';
         }
         let wan = observation.external_evidence?.direct_egress;
@@ -1401,6 +1402,8 @@ function main_auto_policy(input) {
         expected: input.expected?.boot_id == input.boot_id ? input.expected : null
     }, input.now_epoch);
     if (ranked == null) return result;
+    for (let node in ranked.order)
+        if (lc(node) == 'examplenode') { result.reason = 'placeholder_candidate'; return result; }
     for (let node in ranked.order) {
         if (node == input.active || index(attempts, node) >= 0) continue;
         push(attempts, node);
@@ -1427,7 +1430,7 @@ function validate_lan_review(input) {
         input.boot_id != expected.boot_id || type(expected.apply_uptime) != 'int' ||
         expected.apply_uptime < 0 || type(expected.deadline_uptime) != 'int' ||
         type(input.received_uptime) != 'int' || input.received_uptime < expected.apply_uptime ||
-        input.received_uptime > expected.deadline_uptime ||
+        input.received_uptime >= expected.deadline_uptime ||
         type(receipt.checks) != 'array' || length(receipt.checks) != length(targets))
         return false;
     for (let i = 0; i < length(targets); i++) {
@@ -1453,7 +1456,7 @@ function main_transaction_decision(input) {
         return 'INVALID_STATE';
     if (input.config_sha256 != tx.applied_sha256)
         return 'STOP_CONFIG_CONFLICT';
-    if (input.boot_id != tx.boot_id || input.received_uptime > tx.deadline_uptime)
+    if (input.boot_id != tx.boot_id || input.received_uptime >= tx.deadline_uptime)
         return 'ROLLBACK';
     if (input.received_uptime < tx.apply_uptime)
         return 'INVALID_STATE';
