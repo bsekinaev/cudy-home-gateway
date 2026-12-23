@@ -42,3 +42,8 @@ and address reuse, DNS change or failure, foreign changes, and ASATA exception
 isolation. If clocks/generations cannot be joined across a reboot, keep the
 gap UNKNOWN. No fixture is a substitute for that lab or owner-approved tests
 on the real phone. No network, production updates or recovery actions here.
+
+A separate [CP11b reference packet laboratory](cp11b/README.md) runs actual
+synthetic IPv4/IPv6/DNS packets on isolated QEMU-local segments. Its proof is
+only for that reference routing/filter topology. Candidate vendor routing,
+real restart/reboot failure and physical REDMI acceptance remain blocked.

@@ -59,6 +59,41 @@ class FixtureDeadlineTests(unittest.TestCase):
         self.journal.write_text(json.dumps(dict(json.loads(self.journal.read_text()), boot_id='previous-boot')))
         self.verify_then_replay(129, 'ROLLED_BACK', BEFORE)
 
+    def test_new_bytes_only_mode_is_explicit_false(self):
+        tx = json.loads(self.journal.read_text())
+        self.assertIn('fixture_service', tx)
+        self.assertIs(tx['fixture_service'], False)
+
+    def test_legacy_absent_mode_on_nonservice_host_can_recover_bytes(self):
+        tx = json.loads(self.journal.read_text())
+        tx.pop('fixture_service', None)
+        tx['phase'] = 'RESTORING'
+        self.journal.write_text(json.dumps(tx))
+        self.invoke('watch', 131)
+        final = json.loads(self.journal.read_text())
+        self.assertEqual((final['phase'], self.live.read_bytes()), ('ROLLED_BACK', BEFORE))
+        self.assertIn('fixture_service', final)
+        self.assertIs(final['fixture_service'], False)
+
+    def test_explicit_null_and_malformed_modes_are_not_legacy_absent(self):
+        for state in (None, 'true', 1, {}):
+            tx = dict(json.loads(self.journal.read_text()), fixture_service=state, phase='RESTORING')
+            self.journal.write_text(json.dumps(tx))
+            stored, content = self.journal.read_bytes(), self.live.read_bytes()
+            self.invoke('watch', 131, rc=75)
+            self.assertEqual((self.journal.read_bytes(), self.live.read_bytes()), (stored, content))
+
+    def test_explicit_false_cannot_be_upgraded_by_environment(self):
+        tx = dict(json.loads(self.journal.read_text()), fixture_service=False, phase='RESTORING')
+        self.journal.write_text(json.dumps(tx))
+        stored, content = self.journal.read_bytes(), self.live.read_bytes()
+        self.env['HG_MAIN_FIXTURE_PROCD'] = '1'
+        self.invoke('watch', 131, rc=75)
+        self.assertEqual((self.journal.read_bytes(), self.live.read_bytes()), (stored, content))
+        self.env['HG_MAIN_FIXTURE_PROCD'] = '0'
+        self.invoke('watch', 131)
+        self.assertEqual((json.loads(self.journal.read_text())['phase'], self.live.read_bytes()), ('ROLLED_BACK', BEFORE))
+
     def test_foreign_edit_at_deadline_is_not_overwritten(self):
         self.live.write_bytes(b'foreign edit')
         applied = self.journal.read_bytes()

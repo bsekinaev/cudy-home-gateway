@@ -2,8 +2,9 @@
 # Read-only DNS и AdBlock-Fast статус CUDY Home Gateway.
 
 hg_dns_probe() {
-    local domain="${1:-}" port="${2:-}" output name label
+    local domain="${1:-}" port="${2:-}" output name label rc detail
     HG_DNS_PROBE_STATE='UNKNOWN'
+    HG_DNS_PROBE_DETAIL='NOT_RUN'
     HG_DNS_PROBE_REASON='invalid_endpoint'
     case "$port" in ''|0*|*[!0-9]*) return 0 ;; esac
     [ "${#port}" -le 5 ] && [ "$port" -le 65535 ] || return 0
@@ -29,21 +30,98 @@ hg_dns_probe() {
 
     HG_DNS_PROBE_STATE='DOWN'
     HG_DNS_PROBE_REASON='query_failed'
-    output="$(timeout -k 1 3 busybox nslookup -type=A "$domain" "127.0.0.1:$port" 2>/dev/null)" || return 0
-    # Ignore the resolver's own Address line: only an A answer after Name counts.
-    if printf '%s\n' "$output" | awk '
-        /^Name:/ { answer = 1; next }
-        answer && /^Address([[:space:]][0-9]+)?:[[:space:]]/ {
-            ip = $NF; n = split(ip, octets, "."); valid = (n == 4)
-            for (i = 1; i <= n; i++)
-                if (octets[i] !~ /^[0-9]+$/ || octets[i] > 255) valid = 0
-            if (valid) found = 1
-        }
-        END { exit(found ? 0 : 1) }
-    '; then
-        HG_DNS_PROBE_STATE='OK'
-        HG_DNS_PROBE_REASON='answer'
+    HG_DNS_PROBE_DETAIL='UNKNOWN'
+    rc=0
+    output="$(timeout -k 1 3 busybox nslookup -type=A "$domain" "127.0.0.1:$port" 2>/dev/null)" || rc=$?
+    # Pinned BusyBox prints a specific resolver header + exact negative qname
+    # on rc=1. Never guess from timeout/transport error, silence or other names.
+    if [ "$rc" -ne 0 ]; then
+        if [ "$rc" -eq 1 ]; then
+            detail="$(printf '%s\n' "$output" | awk -v server="127.0.0.1:$port" \
+                -v prefix="** server can't find $domain: " '
+                    NF {
+                        count++
+                        if (count == 1 && NF == 2 && $1 == "Server:" && $2 == server) next
+                        if (count == 2 && NF == 2 && $1 == "Address:" && $2 == server) next
+                        if (count == 3 && $0 == prefix "NXDOMAIN") { result = "NXDOMAIN"; next }
+                        if (count == 3 && $0 == prefix "SERVFAIL") { result = "SERVFAIL"; next }
+                        bad = 1
+                    }
+                    END { if (!bad && count == 3) print result }
+                ')" || detail=''
+            case "$detail" in NXDOMAIN|SERVFAIL) HG_DNS_PROBE_DETAIL="$detail" ;; esac
+        fi
+        return 0
     fi
+    # rc=0 is not a DNS answer. Accept only the observed BusyBox text wire:
+    # configured-server headers, optional non-authoritative marker, a finite
+    # ordered alias chain, then one or more complete terminal Name/A pairs.
+    # An incoherent/unsupported positive stream is UNKNOWN, not a legacy OK.
+    HG_DNS_PROBE_STATE='UNKNOWN'
+    detail="$(printf '%s\n' "$output" | awk -v query="$domain" -v server="127.0.0.1:$port" '
+        function norm(value, pieces, n, i) {
+            sub(/\.$/, "", value)
+            if (length(value) < 1 || length(value) > 253) return ""
+            n = split(value, pieces, ".")
+            for (i = 1; i <= n; i++) {
+                if (length(pieces[i]) < 1 || length(pieces[i]) > 63 ||
+                    pieces[i] !~ /^[A-Za-z0-9-]+$/ || pieces[i] ~ /^-/ || pieces[i] ~ /-$/)
+                    return ""
+            }
+            return tolower(value)
+        }
+        function ipv4(value, pieces, n, i) {
+            n = split(value, pieces, ".")
+            if (n != 4) return 0
+            for (i = 1; i <= n; i++)
+                if (pieces[i] !~ /^[0-9]+$/ || length(pieces[i]) > 3 || pieces[i] > 255) return 0
+            return 1
+        }
+        BEGIN {
+            expected = norm(query)
+            if (expected == "") bad = 1
+            seen[expected] = 1
+        }
+        NF {
+            if (++count > 128) { bad = 1; next }
+            if (count == 1) {
+                if (NF != 2 || $1 != "Server:" || $2 != server) bad = 1
+                next
+            }
+            if (count == 2) {
+                if (NF != 2 || $1 != "Address:" || $2 != server) bad = 1
+                next
+            }
+            if (count == 3 && $0 == "Non-authoritative answer:") next
+            if (NF == 5 && $2 == "canonical" && $3 == "name" && $4 == "=") {
+                target = norm($5)
+                if (pending || answers || norm($1) != expected || target == "" ||
+                    target in seen || ++aliases > 16) bad = 1
+                else { seen[target] = 1; expected = target }
+                next
+            }
+            if (NF == 2 && $1 == "Name:") {
+                if (pending || norm($2) != expected) bad = 1
+                pending = 1
+                next
+            }
+            if (NF == 2 && $1 == "Address:") {
+                if (!pending || !ipv4($2) || ++answers > 32) bad = 1
+                pending = 0
+                next
+            }
+            bad = 1
+        }
+        END {
+            if (bad || count < 2 || pending || (!answers && aliases)) print "UNKNOWN"
+            else if (answers) print "ANSWER"
+            else print "EMPTY"
+        }
+    ')" || return 0
+    case "$detail" in
+        ANSWER) HG_DNS_PROBE_STATE='OK'; HG_DNS_PROBE_REASON='answer'; HG_DNS_PROBE_DETAIL='ANSWER' ;;
+        EMPTY) HG_DNS_PROBE_STATE='DOWN' ;;
+    esac
 }
 
 hg_dns_collect() {
@@ -51,6 +129,7 @@ hg_dns_collect() {
     HG_DNS_DNSMASQ_STATE='UNKNOWN'
     HG_DNS_PORT=''
     HG_DNS_RESOLUTION_STATE='UNKNOWN'
+    HG_DNS_RESOLUTION_DETAIL='NOT_RUN'
     HG_DNS_PROBE_DOMAIN="${HG_DNS_PROBE_DOMAIN:-openwrt.org}"
     HG_DNS_RESOLV_FILE=''
     HG_DNS_UPSTREAM_SERVERS=''
@@ -83,6 +162,7 @@ hg_dns_collect() {
     if [ "$HG_DNS_DNSMASQ_STATE" = 'OK' ]; then
         hg_dns_probe "$HG_DNS_PROBE_DOMAIN" "$HG_DNS_PORT"
         HG_DNS_RESOLUTION_STATE="$HG_DNS_PROBE_STATE"
+        HG_DNS_RESOLUTION_DETAIL="$HG_DNS_PROBE_DETAIL"
     else
         HG_DNS_RESOLUTION_STATE='DOWN'
     fi
