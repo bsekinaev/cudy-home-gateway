@@ -912,7 +912,22 @@ hg_config_check() (
             [ "$remark" != Redmi-VPN-ONLY ]; then printf ACL_INVALID; return; fi
         ci_redmi_identity >/dev/null; rc=$?
         case "$rc" in 0) ;; 1) printf ACL_INVALID; return ;; *) printf OBSERVATION_INVALID; return ;; esac
-        node="$(ci_get passwall2.acl_A2dNs.node)" || { printf OBSERVATION_INVALID; return; }
+        node="$(ci_get passwall2.acl_A2dNs.node)"; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            # Only the named policy certifies a missing binding. Require a
+            # successful scan of the observed ACL section, not just a failed
+            # lookup. The enclosing check discards drift or pending edits.
+            if [ "$ci_scoped" = true ] && [ "$rc" -eq 1 ] &&
+                printf '%s' "${before%.}" | awk -F= -v acl='passwall2.acl_A2dNs' '
+                    $1==acl && $2=="acl_rule" {section=1}
+                    $1==(acl ".node") {binding=1}
+                    END {exit !(section && !binding)}'; then
+                printf NODE_NOT_FOUND
+            else
+                printf OBSERVATION_INVALID
+            fi
+            return
+        fi
         ci_node "$node"
     }
 
