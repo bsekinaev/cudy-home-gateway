@@ -26,3 +26,38 @@ Additional native E2E cases reject a mismatched ACK after actual server acceptan
 Accepted #59 and #60 after CI #467/#468 18/18 each; native HTTPS 6/6 PASS. Candidate adds a strictly flat v1 response lexical gate: duplicate fields, nesting, escapes, noncanonical unsigned numbers and unexpected shapes fail closed before ucode JSON parsing. This intentionally supports the documented simple ASCII v1 reply grammar, not arbitrary JSON extensions. Bounded agent-auto-lab runs two cycles without input using kernel monotonic seconds, real ~30s spacing, exits normally; no catch-up burst. Cleanup of owned private request/config remnants is performed only after owner lock; unsafe files cause startup refusal. Actual TLS test adds malformed duplicate ACK, autonomous cadence, isolated process-group SIGKILL while server has accepted a heartbeat but withheld reply, replacement cleanup and new UNKNOWN fence. External process-tree supervision still required: lock alone cannot prove orphan curl termination after parent-only kill. No indefinite scheduler, installed service, real endpoint or WAN rules. Candidate qualification pending.
 
 The same actual runtime test refuses a second process under the owner lock, confirms the first still sends, and refuses a symlink crash remnant without touching its target. Request cleanup failures cannot produce a successful ACK result. These are isolated LAB checks, not production process fencing.
+
+## CP17 — SIGNUM retention candidate, exact-pair LAB (24.12.2026)
+
+CI now selects SIGNUM PR #33 head `d29c3d4ea6fe090e3e0627b3fadcb67a3452344c`
+(tree `82fa94be5d7ff8a63828f6d8c7ec84b7d8aedcb2`). The original ordered-v1
+profile and all three vendored v1 contract digests are unchanged; checkout
+credentials remain nonpersistent. SIGNUM CI run 50693144439 was successful
+(4/4 jobs). The CUDY pre-pin baseline was PR #68 head
+`769cd843315a2a2da10c78bbc0c28ff6fb531a31`
+(tree `d41f0384279e2a7ba7cc29cbac09135e4b6b9366`). A local exact-pair check
+matched both trees and the three contract digests with both repositories clean,
+then invoked the unchanged cross-projection, snapshot and native HTTPS
+exercises against the current SIGNUM head (Python 3.13, locked runtime, real
+ucode/curl TLS, synthetic localhost). All 16 cases passed, including
+byte-identical lost-ACK retry, context/session fences, malformed/duplicate ACK
+refusal, rejected untrusted CA, process group crash/cleanup and one autonomous
+31036 ms interval. The pin update does not enable a gateway service.
+
+On the exact SIGNUM head, separate local system tests confirmed replay does not
+refresh last_seen; stale OPEN notifications are coalesced on recovery. Real
+watchdog detection took 101977 ms (ordinary history) and 101954 ms
+(4096-event retention cap). RET-E2E-07..09 retained pending intents under
+pressure, verified restart and two fresh observations, preserved a visible
+coverage gap for a missed closed episode, and promoted the original outage
+identity/time after synthetic capacity relief in an isolated verified restore.
+Neither accepted heartbeat nor accepted outbox event is end-device delivery.
+There is no exactly-once or guaranteed notification claim.
+
+CUDY owns component observations; SIGNUM owns external heartbeat reachability
+and its separate delivery/coverage status. A LOST reachability observation does
+not identify the cause of the outage. These lab receipts do not qualify the
+physical gateway, direct WAN egress with VPN unavailable, protected client
+policy, production VPS, real SMTP delivery or iPhone receipt; HG-105 remains
+open. A future owner-approved live acceptance must check those boundaries
+separately. No new runtime files, credentials, deployment or installation.

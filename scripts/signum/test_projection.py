@@ -44,7 +44,15 @@ class ProjectionTests(unittest.TestCase):
     def test_pinned_contract(self):
         manifest = json.loads((HERE/'contract/manifest.json').read_text())
         self.assertEqual(manifest['source_commit'], 'bd3bbe8b9a94a587946a2ae48c7a6fea26751ed7')
-        self.assertEqual(manifest['ordered_profile_commit'], '0c88b0f2bebea36ed703eb45a61f941e1e70e663')
+        self.assertEqual(manifest['ordered_profile_commit'], 'd29c3d4ea6fe090e3e0627b3fadcb67a3452344c')
+        workflow = (ROOT/'.github/workflows/ci.yml').read_text()
+        # One CI-only checkout of the exact reviewed candidate, never persist credentials.
+        pin = ('repository: bsekinaev/SIGNUM\n'
+               f"          ref: {manifest['ordered_profile_commit']}\n"
+               '          path: _signum_e2e\n'
+               '          persist-credentials: false')
+        self.assertEqual(workflow.count('repository: bsekinaev/SIGNUM'), 1)
+        self.assertIn(pin, workflow)
         for name, digest in manifest['sha256'].items():
             self.assertEqual(hashlib.sha256((HERE/'contract'/name).read_bytes()).hexdigest(),
                              digest)
