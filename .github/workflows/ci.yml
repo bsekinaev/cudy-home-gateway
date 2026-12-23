@@ -220,9 +220,26 @@ jobs:
       - name: Verify exact candidate checkout
         run: test "$(git rev-parse HEAD)" = "$HG_CANDIDATE_SHA"
       - name: Install host VM tools
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 e2fsprogs
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_CODENAME" = noble
+          test -r /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          work=$(mktemp -d)
+          trap 'sudo rm -rf -- "$work"' EXIT
+          chmod 755 "$work"
+          mkdir -p "$work/lists/partial" "$work/archives/partial"
+          printf '%s\n' \
+            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble main universe' \
+            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble-updates main universe' \
+            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://security.ubuntu.com/ubuntu noble-security main universe' > "$work/ubuntu.list"
+          opts=(-o "Dir::Etc::sourcelist=$work/ubuntu.list" -o 'Dir::Etc::sourceparts=-' -o "Dir::State::lists=$work/lists" -o "Dir::Cache::archives=$work/archives" -o 'APT::Update::Error-Mode=any')
+          sudo apt-get "${opts[@]}" update
+          apt-cache "${opts[@]}" policy qemu-system-x86 e2fsprogs
+          sudo apt-get "${opts[@]}" install -y qemu-system-x86 e2fsprogs
+          dpkg-query -W qemu-system-x86 e2fsprogs
       - name: Fetch public immutable inputs and pinned signed repository
         shell: bash
         run: |
@@ -304,7 +321,26 @@ jobs:
       - name: Verify exact candidate checkout
         run: test "$(git rev-parse HEAD)" = "$HG_CANDIDATE_SHA"
       - name: Install isolated VM tools
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 e2fsprogs
+        shell: bash
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_CODENAME" = noble
+          test -r /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          work=$(mktemp -d)
+          trap 'sudo rm -rf -- "$work"' EXIT
+          chmod 755 "$work"
+          mkdir -p "$work/lists/partial" "$work/archives/partial"
+          printf '%s\n' \
+            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble main universe' \
+            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble-updates main universe' \
+            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://security.ubuntu.com/ubuntu noble-security main universe' > "$work/ubuntu.list"
+          opts=(-o "Dir::Etc::sourcelist=$work/ubuntu.list" -o 'Dir::Etc::sourceparts=-' -o "Dir::State::lists=$work/lists" -o "Dir::Cache::archives=$work/archives" -o 'APT::Update::Error-Mode=any')
+          sudo apt-get "${opts[@]}" update
+          apt-cache "${opts[@]}" policy qemu-system-x86 e2fsprogs
+          sudo apt-get "${opts[@]}" install -y qemu-system-x86 e2fsprogs
+          dpkg-query -W qemu-system-x86 e2fsprogs
       - name: Fetch and verify immutable public VM inputs
         shell: bash
         run: |
