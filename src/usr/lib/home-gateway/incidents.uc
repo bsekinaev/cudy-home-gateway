@@ -12,6 +12,8 @@ const LOCK_FILE = RUNTIME_DIR + '/incidents.lock';
 
 const STATE_DIR = getenv('HG_NOTIFICATION_STATE_DIR') || '/etc/home-gateway/state';
 const JOURNAL_FILE = STATE_DIR + '/incidents.jsonl';
+// Match the existing delivery reader's MAX_BYTES, including delimiters.
+const JOURNAL_MAX_BYTES = 2097152;
 
 const OPEN_THRESHOLD = 3;
 const CHANGE_THRESHOLD = 3;
@@ -217,6 +219,9 @@ function reset_candidate(runtime, component, state, reason, now) {
 
 function load_active_incidents() {
     let active = {};
+    // A terminal receipt fences this ID while RECOVERED remains in the retained
+    // journal. No new persistent index or unbounded historical tombstone store.
+    let closed = {};
     let raw = fs.readfile(JOURNAL_FILE);
 
     if (raw == null || !length(raw))
@@ -248,7 +253,13 @@ function load_active_incidents() {
         if (component == null || incident_id == null)
             continue;
 
+        let role_id = type(component) == 'string' && type(incident_id) == 'string' &&
+            index(incident_id, component + '-') == 0 &&
+            match(incident_id, /^(wan|dns|main|torrent|redmi|asata|tailscale)-[0-9]+$/) != null;
+
         if (kind == 'OPEN') {
+            if (role_id && closed[incident_id])
+                continue;
             active[component] = {
                 incident_id,
                 component,
@@ -272,6 +283,10 @@ function load_active_incidents() {
             }
         }
         else if (kind == 'RECOVERED') {
+            // Compaction can retain a terminal event even when its OPEN is no
+            // longer present; a subsequent replay of that ID is still stale.
+            if (role_id && type(event.at) == 'int' && event.at >= 0)
+                closed[incident_id] = true;
             let current = active[component];
 
             if (type(current) == 'object' && current.incident_id == incident_id)
@@ -286,7 +301,7 @@ let journal_tail_repaired = false;
 function repair_journal_tail() {
     let before=fs.lstat(JOURNAL_FILE);
     if(before==null) return true;
-    if(before.type!='file' || before.nlink!=1 || before.size>2097152) return false;
+    if(before.type!='file' || before.nlink!=1 || before.size>JOURNAL_MAX_BYTES) return false;
     let raw=fs.readfile(JOURNAL_FILE);
     if(raw==null) return false;
     if(!length(raw) || substr(raw,-1)=='\n') return true;
@@ -302,6 +317,7 @@ function repair_journal_tail() {
         prefix+=tail+'\n';
     }
     catch(error) { /* Only the unfinished last record is discarded. */ }
+    if(length(prefix)>JOURNAL_MAX_BYTES) return false;
     let temporary=JOURNAL_FILE+'.tail-repair.'+time();
     let file=fs.open(temporary,'wxe',0600);
     if(!file) return false;
@@ -322,24 +338,33 @@ function append_events(events) {
     if (!length(events))
         return true;
 
-    ensure_state_dir();
-
-    let file = fs.open(JOURNAL_FILE, 'a');
-
-    if (!file) {
-        warn(`incidents: unable to open ${JOURNAL_FILE}\n`);
+    // The incident and delivery paths share a bounded journal. Refuse the
+    // entire projected batch before opening it for append; otherwise even one
+    // successful transition could grow the file beyond the delivery/compaction
+    // reader's limit and make its existing pending work inaccessible.
+    let raw = '';
+    for (let event in events)
+        raw += sprintf('%J\n', event);
+    let current = fs.lstat(JOURNAL_FILE);
+    if ((current != null && (current.type != 'file' || current.nlink != 1)) ||
+        (current?.size ?? 0) + length(raw) > JOURNAL_MAX_BYTES) {
+        warn('incidents: journal append capacity or file check failed\n');
         return false;
     }
 
-    for (let event in events) {
-        if (file.write(event) == null || file.write('\n') == null) {
-            file.close();
-            warn(`incidents: unable to append ${JOURNAL_FILE}\n`);
-            return false;
-        }
-    }
+    ensure_state_dir();
 
-    file.close();
+    let file = fs.open(JOURNAL_FILE, 'a');
+    if (!file) {
+        warn('incidents: unable to open journal\n');
+        return false;
+    }
+    let ok = file.write(raw) == length(raw) && file.flush() != null;
+    let closed = file.close();
+    if (!ok || closed == null) {
+        warn('incidents: unable to append journal\n');
+        return false;
+    }
     return true;
 }
 
