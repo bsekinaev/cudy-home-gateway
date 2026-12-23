@@ -1301,7 +1301,8 @@ function auto_evidence_reason(input) {
             let sample = c?.sample;
             if (!valid_sample(c, scope) || sample.valid !== true || sample.source != 'live_probe' ||
                 sample.id != `${scope.boot_id}:${scope.incarnation}:${scope.sequence}:${name}` ||
-                sample.checked_uptime != scope.finished_uptime || sample.expires_uptime < input.now_uptime)
+                sample.checked_uptime != scope.finished_uptime ||
+                sample.expires_uptime - sample.checked_uptime !== 120 || input.now_uptime >= sample.expires_uptime)
                 return 'stale_or_unbound_sample';
         }
         let wan = observation.external_evidence?.direct_egress;
@@ -1401,6 +1402,8 @@ function main_auto_policy(input) {
         expected: input.expected?.boot_id == input.boot_id ? input.expected : null
     }, input.now_epoch);
     if (ranked == null) return result;
+    for (let node in ranked.order)
+        if (lc(node) == 'examplenode') { result.reason = 'placeholder_candidate'; return result; }
     for (let node in ranked.order) {
         if (node == input.active || index(attempts, node) >= 0) continue;
         push(attempts, node);
