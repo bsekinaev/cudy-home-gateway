@@ -9,3 +9,19 @@ Exit codes: 0 OK (all six checks pass), 1 INVALID (integrity violation), 70 UNKN
 The exact audited profile IDs are existing repository conventions. The reserve list is limited to eight entries in this slice. Backup eligibility/speed, strict transport identity, arbitrary shunt rules, TORRENT_FALLBACK policy, dynamic client identity and complete firewall verification remain separate work. nft failure returns UNKNOWN, not a missing-rule assertion. The validator uses a fixed 45s process deadline and bounded reads. It is not invoked from Telegram, the incident engine or installer.
 
 Test: `HG_TEST_BUSYBOX=busybox python3 -m unittest discover -s scripts/transactions -p 'test_config_check.py' -v`. The existing transaction CI discovery includes the fixture tests. No production rollout or acceptance implied by a successful host test.
+
+## Optional four-file input gate
+
+Use `gateway config-check --profile cudy-tr3000-policy-v1`, optionally followed
+by `--json`, to require a bounded observation of the four configuration files
+`network`, `passwall2`, `dhcp` and `firewall`. Each must be a readable,
+nonempty regular file (not a symlink) of at most 1 MiB. A missing/unavailable
+required input, inconsistent evidence or observed drift yields `UNKNOWN`
+(exit 70), not `OK`. The unprofiled commands and their original six checks
+remain unchanged.
+
+The four-file gate compares input evidence around the existing checks. It is
+not an atomic snapshot, a writer lock, a full parser of those files, or a test of
+routing, DNS, IPv6 or actual client traffic. No write, restart, or network probe
+is authorized by a successful result. The public JSON reports static outcomes
+rather than the file contents, input digests, or private network details.

@@ -204,6 +204,105 @@ class MonitorHistoryTests(unittest.TestCase):
         self.assertEqual(h['components']['main']['ok_seconds'], 30)
         self.assertEqual(h['daily'], [])
 
+    def test_same_boot_forward_wall_jump_keeps_recent_uptime_detail(self):
+        base = 1800000000
+        self.tick(10, 'OK', epoch=base+10, trusted=False)
+        self.tick(40, 'OK', epoch=base+40, trusted=False)
+        self.tick(70, 'OK', epoch=base+8*86400+70, trusted=False)
+        summary = self.summary('week')
+        self.assertEqual(summary['components']['main']['covered_seconds'], 60)
+        self.assertEqual(summary['components']['main']['ok_seconds'], 60)
+        self.assertFalse(summary['truncated'])
+
+    def test_same_boot_backward_wall_jump_does_not_keep_expired_uptime_rows(self):
+        base = 1800000000
+        self.tick(10, 'OK', epoch=base+10)
+        self.tick(40, 'OK', epoch=base+40)
+        # Old rows are >7 days old by monotonic time. The wall clock now says
+        # they are in the future; it must not override same-boot age or produce
+        # negative interval lengths while clipping at the retention boundary.
+        now = 604800+100
+        self.tick(now, 'OK', epoch=base-86400, trusted=False)
+        h = json.loads((self.base/'runtime/monitor-history.json').read_text())
+        self.assertTrue(all(r.get('gap') or r['seconds'] > 0 for r in h['records']))
+        self.assertTrue(all(0 <= now-r['end_uptime'] <= 604800 for r in h['records']))
+        self.assertFalse(self.summary('week')['truncated'])
+
+    def test_previous_boot_future_wall_record_is_not_verified_coverage(self):
+        base = 1800000000
+        self.tick(10,'OK',epoch=base+10)
+        self.tick(40,'OK',epoch=base+40)
+        # With another boot's incomparable monotonic clock and a reversed
+        # wall clock, retained rows are not evidence of this query's horizon.
+        self.tick(1,'UNKNOWN',boot='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+                  epoch=base-100,trusted=False)
+        h=json.loads((self.base/'runtime/monitor-history.json').read_text())
+        self.assertTrue(any(r['boot_id']=='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+                            for r in h['records']))
+        self.assertEqual(self.summary('week')['components']['main']['covered_seconds'],0)
+
+    def test_simulated_35_day_retention_preserves_open_pending_and_compaction_fence(self):
+        # Sparse fixture samples expire after 60 seconds; long unobserved gaps are
+        # UNKNOWN, never invented continuously healthy/unhealthy coverage.
+        base = (1800000000 // 86400) * 86400
+        for t in (10,20,30):
+            self.tick(t, 'DOWN', epoch=base+t)
+        incident = self.status()['active']['main']['incident_id']
+        state = self.base/'state'
+        runtime = self.base/'runtime'
+        notify = ['ucode', str(ENGINE.parent/'notifications.uc'), str(self.gateway)]
+        def notification(mode):
+            return subprocess.run(notify+[mode], env=self.env, text=True,
+                                  capture_output=True, timeout=10)
+        self.assertEqual(notification('sync').returncode, 0)
+        queue = state/'notifications.jsonl'
+        original = json.loads(queue.read_text())
+        self.assertEqual((original['incident_id'], original['status']), (incident, 'PENDING'))
+        for t in range(43200+60, 35*86400+61, 43200):
+            self.tick(t, 'DOWN', epoch=base+t)
+        data = self.summary('week')
+        c = data['components']['main']
+        self.assertEqual((c['covered_seconds'], c['down_seconds'], c['unknown_seconds']), (840,840,604800-840))
+        self.assertEqual([row['day'] for row in data['daily']],
+                         list(range(base//86400+6, base//86400+36)))
+        complete_days = data['daily'][:-1]
+        self.assertTrue(all(row['components']['main']['covered_seconds'] == 120
+                            for row in complete_days))
+        self.assertTrue(all(row['components']['main']['unknown_seconds'] == 86280
+                            for row in complete_days))
+        self.assertLessEqual((runtime/'monitor-history.json').stat().st_size,2097152)
+        self.assertFalse(data['truncated'])
+        self.assertEqual(data['events'], [])  # 35-day-old OPEN outside detail window
+        self.assertEqual(self.status()['active']['main']['incident_id'], incident)
+        compact = notification('compact')
+        self.assertEqual(compact.returncode,0,compact.stderr)
+        retained = json.loads(queue.read_text())
+        self.assertEqual((retained['notification_id'],retained['status']),
+                         (original['notification_id'],'PENDING'))
+        self.assertEqual(self.status()['active']['main']['incident_id'], incident)
+        # Unfinished compaction remains a fence; producer cannot overwrite it,
+        # advance history or claim a fresh successful observation.
+        fence=state/'notification-compaction.json'
+        fence.write_bytes(b'{synthetic interruption')
+        paths=[fence, queue, state/'incidents.jsonl',state/'monitor-history.json',
+               runtime/'incidents.runtime.json',runtime/'monitor-history.json']
+        before={p:p.read_bytes() for p in paths}
+        result=self.call('tick',ok=False)
+        self.assertEqual(result.returncode,70,result.stderr)
+        self.assertEqual({p:p.read_bytes() for p in paths},before)
+
+    def test_successful_checkpoint_cadence_uses_monotonic_uptime(self):
+        self.tick(1,'OK')
+        path=self.base/'state/monitor-history.json'
+        checkpoints=[]
+        for t in range(61, 1862, 60):
+            self.tick(t,'OK')
+            checkpoints.append(json.loads(path.read_text())['flushed_uptime'])
+        self.assertEqual(sorted(set(checkpoints)), [1,901,1801])
+        self.assertEqual(checkpoints[:14], [1]*14)
+        self.assertEqual(checkpoints[14:29], [901]*15)
+        self.assertEqual(checkpoints[29:], [1801]*2)
+
     def test_daily_cap_is_separate_and_explicit(self):
         self.tick(10)
         path = self.base / 'runtime/monitor-history.json'

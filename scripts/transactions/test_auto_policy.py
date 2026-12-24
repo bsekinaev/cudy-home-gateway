@@ -128,6 +128,37 @@ class AutoPolicyTests(unittest.TestCase):
         p['observations'][1] = copy.deepcopy(p['observations'][0])
         self.evaluate(p)
 
+    def test_oldest_vote_must_not_reach_its_expiry_at_decision_time(self):
+        for age, decision, reason in [(119, 'PROBE_CANDIDATE', 'confirmed_main_failure'),
+                                      (120, 'HOLD', 'stale_or_unbound_sample'),
+                                      (121, 'HOLD', 'invalid_observation')]:
+            with self.subTest(age=age):
+                p = policy(now=1000)
+                p['observations'] = [snapshot(1, 1000 - age), snapshot(2, 940), snapshot(3, 1000)]
+                self.assertEqual(self.evaluate(p, decision)['reason'], reason)
+
+    def test_reported_expiry_must_match_the_v1_producers_120_second_budget(self):
+        for name in ['wan', 'main']:
+            for delta in [-1, 1]:
+                with self.subTest(name=name, delta=delta):
+                    p = policy()
+                    p['observations'][0]['components'][name]['sample']['expires_uptime'] += delta
+                    self.assertEqual(self.evaluate(p)['reason'], 'stale_or_unbound_sample')
+
+    def test_placeholder_anywhere_in_allowed_blocks_the_entire_proposal(self):
+        for allowed in [['current', 'examplenode', 'second'], ['current', 'first', 'ExampleNode']]:
+            with self.subTest(allowed=allowed):
+                p = policy()
+                p['allowed'] = allowed
+                self.assertEqual(self.evaluate(p)['reason'], 'placeholder_candidate')
+
+    def test_unknown_wan_never_reserves_despite_repeated_main_failures(self):
+        for path, key in [('components', 'wan'), ('external_evidence', 'direct_egress')]:
+            with self.subTest(path=path):
+                p = policy()
+                p['observations'][1][path][key]['state'] = 'UNKNOWN'
+                self.assertEqual(self.evaluate(p)['reason'], 'wan_unavailable')
+
     def test_corrupt_or_missing_ledger_is_not_a_fresh_install(self):
         last = {'boot_id': BOOT, 'uptime': 10}
         for attempts, last_attempt in [(['first'], None), (['first', 'first'], last),

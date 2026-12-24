@@ -52,7 +52,7 @@
 
 ### Порядок реализации и ограничения
 
-0. HGREL-001: production freeze, baseline, аудит кода и writers; сверить #40,
+0. HGREL-001: production freeze, [baseline и карта источников записи](reports/HGREL_001_BASELINE.md); сверить #40,
    #45–52 и существующие MAIN transactions, не дублировать готовый код.
 1. HGREL-002/004: валидатор и реестр; модели политик и private snapshots.
 2. HGREL-005: health/evidence в observe-only, без writes.

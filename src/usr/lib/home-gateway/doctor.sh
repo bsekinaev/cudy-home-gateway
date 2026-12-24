@@ -341,7 +341,9 @@ hg_vtest_result_json() (
             }
         }
         END {
-            if (NR == 0 || bad) exit 1
+            # A header is not a measurement; the producer may have only initialized the file.
+            # Keep empty internal ranking (no candidates) separate from public observation counts.
+            if (NR == 0 || bad || (output != "ranking" && rows == 0)) exit 1
             if (attempts) {
                 if (rows == 0) exit 1
                 printf "{\"attempts\":%d,\"google\":%d,\"chatgpt\":%d,\"openai\":%d,\"https\":%d}", rows, google, chatgpt, openai, https

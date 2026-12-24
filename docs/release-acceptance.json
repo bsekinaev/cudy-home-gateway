@@ -1,77 +1,216 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "version": "1.0.0",
   "runtime_tree": null,
+  "qualified_source_sha": null,
+  "qualified_source_tree": null,
+  "signum_source_sha": null,
+  "qualification_archive_sha256": null,
+  "input_manifest_sha256": null,
+  "installed_receipt_sha256": null,
+  "soak_evidence": null,
   "gates": {
     "ci_review": {
       "status": "BLOCKED",
       "scope": "CI",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "migration_boot_recovery": {
       "status": "BLOCKED",
       "scope": "ISOLATED_OPENWRT",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "vtest_ownership_limits": {
       "status": "BLOCKED",
       "scope": "ISOLATED_OPENWRT",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "main_transactions_rollback": {
       "status": "BLOCKED",
       "scope": "ISOLATED_OPENWRT",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "backup_snapshot_restore": {
       "status": "BLOCKED",
       "scope": "ISOLATED_OPENWRT",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "asata_writer_coordination": {
       "status": "BLOCKED",
       "scope": "ISOLATED_OPENWRT",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "installed_runtime_smoke": {
       "status": "BLOCKED",
       "scope": "LIVE",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "telegram_delivery": {
       "status": "BLOCKED",
       "scope": "LIVE",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "safe_actions": {
       "status": "BLOCKED",
       "scope": "LIVE",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "sysupgrade_persistence": {
       "status": "BLOCKED",
       "scope": "LIVE",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "lan_recovery": {
       "status": "BLOCKED",
       "scope": "LIVE",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "reboot_restore": {
       "status": "BLOCKED",
       "scope": "LIVE",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "soak": {
       "status": "BLOCKED",
       "scope": "LIVE",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
     },
     "owner_release_approval": {
       "status": "BLOCKED",
       "scope": "OWNER",
-      "reference": null
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "writer_baseline": {
+      "status": "BLOCKED",
+      "scope": "LIVE",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "node_registry_config_integrity": {
+      "status": "BLOCKED",
+      "scope": "ISOLATED_OPENWRT",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "health_recovery_evidence": {
+      "status": "BLOCKED",
+      "scope": "ISOLATED_OPENWRT",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "redmi_fail_closed_lab": {
+      "status": "BLOCKED",
+      "scope": "ISOLATED_OPENWRT",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "redmi_fail_closed_live": {
+      "status": "BLOCKED",
+      "scope": "LIVE",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "subscription_lifecycle": {
+      "status": "BLOCKED",
+      "scope": "ISOLATED_OPENWRT",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "diagnostic_and_retention_limits": {
+      "status": "BLOCKED",
+      "scope": "ISOLATED_OPENWRT",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "independent_role_recovery_live": {
+      "status": "BLOCKED",
+      "scope": "LIVE",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "backup_restore_live": {
+      "status": "BLOCKED",
+      "scope": "LIVE",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null
+    },
+    "signum_pair_lab": {
+      "status": "BLOCKED",
+      "scope": "CROSS_REPO_LAB",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null,
+      "signum_source_sha": null
+    },
+    "signum_direct_notification_live": {
+      "status": "BLOCKED",
+      "scope": "LIVE",
+      "reference": null,
+      "receipt_sha256": null,
+      "tested_source_sha": null,
+      "runtime_tree": null,
+      "signum_source_sha": null
     }
   }
 }

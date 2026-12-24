@@ -79,6 +79,13 @@ printf '%s|%s|%s|%s\\n' "$HG_REDMI_DNS_STATE" "$HG_REDMI_DNS_REASON" "$HG_REDMI_
         self.assertEqual(self.collect(), f'OK|answer|{self.server.port}|live_probe')
         self.assertTrue(self.server.queries)
 
+    def test_unrelated_or_ambiguous_dns_answer_does_not_confirm_profile(self):
+        for mode in ('mixed', 'wrong', 'cname_unrelated'):
+            self.server.mode = mode
+            self.assertEqual(self.collect(), f'UNKNOWN|query_failed|{self.server.port}|unverified')
+        self.server.mode = 'cname'
+        self.assertEqual(self.collect(), f'OK|answer|{self.server.port}|live_probe')
+
     def test_live_procfs_owner_and_socket_are_detected(self):
         executable = self.base / 'xray'
         built = subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-O2',

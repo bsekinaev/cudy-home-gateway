@@ -12,6 +12,8 @@ const LOCK_FILE = RUNTIME_DIR + '/incidents.lock';
 
 const STATE_DIR = getenv('HG_NOTIFICATION_STATE_DIR') || '/etc/home-gateway/state';
 const JOURNAL_FILE = STATE_DIR + '/incidents.jsonl';
+// Match the existing delivery reader's MAX_BYTES, including delimiters.
+const JOURNAL_MAX_BYTES = 2097152;
 
 const OPEN_THRESHOLD = 3;
 const CHANGE_THRESHOLD = 3;
@@ -217,6 +219,9 @@ function reset_candidate(runtime, component, state, reason, now) {
 
 function load_active_incidents() {
     let active = {};
+    // A terminal receipt fences this ID while RECOVERED remains in the retained
+    // journal. No new persistent index or unbounded historical tombstone store.
+    let closed = {};
     let raw = fs.readfile(JOURNAL_FILE);
 
     if (raw == null || !length(raw))
@@ -248,7 +253,13 @@ function load_active_incidents() {
         if (component == null || incident_id == null)
             continue;
 
+        let role_id = type(component) == 'string' && type(incident_id) == 'string' &&
+            index(incident_id, component + '-') == 0 &&
+            match(incident_id, /^(wan|dns|main|torrent|redmi|asata|tailscale)-[0-9]+$/) != null;
+
         if (kind == 'OPEN') {
+            if (role_id && closed[incident_id])
+                continue;
             active[component] = {
                 incident_id,
                 component,
@@ -272,6 +283,10 @@ function load_active_incidents() {
             }
         }
         else if (kind == 'RECOVERED') {
+            // Compaction can retain a terminal event even when its OPEN is no
+            // longer present; a subsequent replay of that ID is still stale.
+            if (role_id && type(event.at) == 'int' && event.at >= 0)
+                closed[incident_id] = true;
             let current = active[component];
 
             if (type(current) == 'object' && current.incident_id == incident_id)
@@ -286,7 +301,7 @@ let journal_tail_repaired = false;
 function repair_journal_tail() {
     let before=fs.lstat(JOURNAL_FILE);
     if(before==null) return true;
-    if(before.type!='file' || before.nlink!=1 || before.size>2097152) return false;
+    if(before.type!='file' || before.nlink!=1 || before.size>JOURNAL_MAX_BYTES) return false;
     let raw=fs.readfile(JOURNAL_FILE);
     if(raw==null) return false;
     if(!length(raw) || substr(raw,-1)=='\n') return true;
@@ -302,6 +317,7 @@ function repair_journal_tail() {
         prefix+=tail+'\n';
     }
     catch(error) { /* Only the unfinished last record is discarded. */ }
+    if(length(prefix)>JOURNAL_MAX_BYTES) return false;
     let temporary=JOURNAL_FILE+'.tail-repair.'+time();
     let file=fs.open(temporary,'wxe',0600);
     if(!file) return false;
@@ -322,24 +338,33 @@ function append_events(events) {
     if (!length(events))
         return true;
 
-    ensure_state_dir();
-
-    let file = fs.open(JOURNAL_FILE, 'a');
-
-    if (!file) {
-        warn(`incidents: unable to open ${JOURNAL_FILE}\n`);
+    // The incident and delivery paths share a bounded journal. Refuse the
+    // entire projected batch before opening it for append; otherwise even one
+    // successful transition could grow the file beyond the delivery/compaction
+    // reader's limit and make its existing pending work inaccessible.
+    let raw = '';
+    for (let event in events)
+        raw += sprintf('%J\n', event);
+    let current = fs.lstat(JOURNAL_FILE);
+    if ((current != null && (current.type != 'file' || current.nlink != 1)) ||
+        (current?.size ?? 0) + length(raw) > JOURNAL_MAX_BYTES) {
+        warn('incidents: journal append capacity or file check failed\n');
         return false;
     }
 
-    for (let event in events) {
-        if (file.write(event) == null || file.write('\n') == null) {
-            file.close();
-            warn(`incidents: unable to append ${JOURNAL_FILE}\n`);
-            return false;
-        }
-    }
+    ensure_state_dir();
 
-    file.close();
+    let file = fs.open(JOURNAL_FILE, 'a');
+    if (!file) {
+        warn('incidents: unable to open journal\n');
+        return false;
+    }
+    let ok = file.write(raw) == length(raw) && file.flush() != null;
+    let closed = file.close();
+    if (!ok || closed == null) {
+        warn('incidents: unable to append journal\n');
+        return false;
+    }
     return true;
 }
 
@@ -766,11 +791,15 @@ function record_history(health, epoch, events) {
     h.last = c;
     let keep = [];
     for (let r in h.records) {
-        let recent = r.boot_id == c.boot_id && c.uptime-r.end_uptime <= 604800;
-        if (c.epoch != null && r.end_epoch != null) recent = c.epoch-r.end_epoch <= 604800;
-        if (recent) {
-            if (!r.gap) {
-                let age = r.boot_id == c.boot_id ? c.uptime-r.end_uptime : c.epoch-r.end_epoch;
+        // Use the same time domain for admission and clipping. A correction
+        // of the wall clock must not discard (or prolong) same-boot detail.
+        let age = r.boot_id == c.boot_id ? c.uptime-r.end_uptime :
+            c.epoch != null && r.end_epoch != null ? c.epoch-r.end_epoch : null;
+        // An interval ending at the left boundary contributes no detail;
+        // retaining it and clipping to zero previously marked normal expiry
+        // as corrupt/truncated on the next read.
+        if (age != null && age < 604800) {
+            if (!r.gap && age >= 0) {
                 let remove = max(0, r.seconds-(604800-age));
                 if (remove > 0) {
                     r.seconds -= remove;
@@ -1301,7 +1330,8 @@ function auto_evidence_reason(input) {
             let sample = c?.sample;
             if (!valid_sample(c, scope) || sample.valid !== true || sample.source != 'live_probe' ||
                 sample.id != `${scope.boot_id}:${scope.incarnation}:${scope.sequence}:${name}` ||
-                sample.checked_uptime != scope.finished_uptime || sample.expires_uptime < input.now_uptime)
+                sample.checked_uptime != scope.finished_uptime ||
+                sample.expires_uptime - sample.checked_uptime !== 120 || input.now_uptime >= sample.expires_uptime)
                 return 'stale_or_unbound_sample';
         }
         let wan = observation.external_evidence?.direct_egress;
@@ -1401,6 +1431,8 @@ function main_auto_policy(input) {
         expected: input.expected?.boot_id == input.boot_id ? input.expected : null
     }, input.now_epoch);
     if (ranked == null) return result;
+    for (let node in ranked.order)
+        if (lc(node) == 'examplenode') { result.reason = 'placeholder_candidate'; return result; }
     for (let node in ranked.order) {
         if (node == input.active || index(attempts, node) >= 0) continue;
         push(attempts, node);
@@ -1427,7 +1459,7 @@ function validate_lan_review(input) {
         input.boot_id != expected.boot_id || type(expected.apply_uptime) != 'int' ||
         expected.apply_uptime < 0 || type(expected.deadline_uptime) != 'int' ||
         type(input.received_uptime) != 'int' || input.received_uptime < expected.apply_uptime ||
-        input.received_uptime > expected.deadline_uptime ||
+        input.received_uptime >= expected.deadline_uptime ||
         type(receipt.checks) != 'array' || length(receipt.checks) != length(targets))
         return false;
     for (let i = 0; i < length(targets); i++) {
@@ -1453,7 +1485,7 @@ function main_transaction_decision(input) {
         return 'INVALID_STATE';
     if (input.config_sha256 != tx.applied_sha256)
         return 'STOP_CONFIG_CONFLICT';
-    if (input.boot_id != tx.boot_id || input.received_uptime > tx.deadline_uptime)
+    if (input.boot_id != tx.boot_id || input.received_uptime >= tx.deadline_uptime)
         return 'ROLLBACK';
     if (input.received_uptime < tx.apply_uptime)
         return 'INVALID_STATE';
@@ -1604,7 +1636,8 @@ function review_applied_main_fixture(current, target, watch) {
 function advance_main_fixture(mode, path, current, snapshot, candidate) {
     // Only the disposable fixture uses these writes. No production apply entry point.
     let temporary_fixture = match(STATE_DIR, /^\/tmp\/hg-main-fixture\.[a-zA-Z0-9_]+$/) != null;
-    let isolated_vm = trim(fs.readfile('/etc/hg-disposable-vm') ?? '') == 'HG_NETWORKLESS_OPENWRT_VM_V1' &&
+    let vm_marker = fs.lstat('/etc/hg-disposable-vm') != null;
+    let isolated_vm = vm_marker && trim(fs.readfile('/etc/hg-disposable-vm') ?? '') == 'HG_NETWORKLESS_OPENWRT_VM_V1' &&
         trim(run_command('/bin/uname -m').output) == 'x86_64';
     let persistent_fixture = STATE_DIR == '/etc/hg-vm-lab/main-boot-fixture' && isolated_vm;
     if ((!temporary_fixture && !persistent_fixture) || current?.candidate_sha256 == null)
@@ -1612,6 +1645,38 @@ function advance_main_fixture(mode, path, current, snapshot, candidate) {
     let target = STATE_DIR + '/fixture-passwall2';
     if (getenv('HG_MAIN_CONFIG_FILE') != target)
         return 70;
+
+    let declared_service = index(keys(current), 'fixture_service') >= 0;
+    let selected_service = getenv('HG_MAIN_FIXTURE_PROCD');
+    let valid_selector = selected_service == null || index([ '0', '1' ], selected_service) >= 0;
+    let requested_service = selected_service === '1';
+    let fresh = current.phase == 'PREPARED';
+    let pending_service = current.fixture_service === true &&
+        index([ 'APPLYING', 'RESTORING' ], current.phase) >= 0;
+    // Missing is not null or false. A historical non-VM bytes-only fixture
+    // may omit this field, but an interrupted service-capable VM cannot
+    // infer the previous mode from a missing flag or today's environment.
+    let uncertain_mode = !valid_selector ||
+        (declared_service && type(current.fixture_service) != 'bool') ||
+        (!declared_service && !fresh && (vm_marker || requested_service)) ||
+        (current.fixture_service === true && !isolated_vm) ||
+        (current.fixture_service === false && requested_service) ||
+        (fresh && declared_service && current.fixture_service !== requested_service);
+    if (pending_service || uncertain_mode) {
+        // Durable pending reserves a possible effect, even when the expected
+        // bytes and an unbound loaded hash agree. Preserve the journal and
+        // refuse both directions, including after deadline or an env change.
+        let known_config = main_snapshot_matches(target, current.before_sha256) ||
+            main_snapshot_matches(target, current.candidate_sha256);
+        printf('%J\n', { schema_version: 1, status: 'HOLD',
+            reason: known_config ? 'SERVICE_UNCONFIRMED' : 'STOP_CONFIG_CONFLICT',
+            phase: current.phase });
+        return 75;
+    }
+    // Normalize legacy, demonstrably non-service fixture mode in memory;
+    // the next allowed journal transition persists it under the same lock.
+    if (!declared_service && !fresh)
+        current.fixture_service = false;
 
     let watch = mode == 'fixture-watch';
     if (watch && current.phase == 'COMMITTED')
@@ -1666,11 +1731,11 @@ function advance_main_fixture(mode, path, current, snapshot, candidate) {
         if (match(window, /^[0-9]{1,2}$/) == null || int(window) < 1 || int(window) > 30)
             return 70;
         current.deadline_uptime = uptime + int(window);
-        if (getenv('HG_MAIN_FIXTURE_PROCD') == '1') {
-            if (!isolated_vm)
-                return 70;
-            current.fixture_service = true;
-        }
+        if (requested_service && !isolated_vm)
+            return 70;
+        // Bind mode to the operation, including the absence of service
+        // effects. A later environment toggle cannot reinterpret this.
+        current.fixture_service = requested_service;
     }
     if (!persist_main_fixture_phase(path, current, pending))
         return 70;

@@ -676,13 +676,57 @@ hg_config_check() (
     set -o pipefail
     export LC_ALL=C
     mode="$1"
+    ci_scoped="${2:-false}"
+    ci_profile_id="${3:-}"
+    ci_cfg="${HG_MONITOR_CONFIG_DIR:-/etc/config}"
+    # This profile is opt-in. The original CLI validates six configured roles/
+    # bindings, not the existence of files in an arbitrary OpenWrt layout.
+    ci_uci() {
+        if [ "$ci_scoped" = true ]; then
+            timeout -k 1 "$1" uci -c "$ci_cfg" -q "$2" "$3"
+        else
+            timeout -k 1 "$1" uci -q "$2" "$3"
+        fi
+    }
+
+    ci_inputs() {
+        local file digest length after_length
+        case "$ci_cfg" in /*) ;; *) return 2 ;; esac
+        [ -d "$ci_cfg" ] && [ -x "$ci_cfg" ] && [ ! -L "$ci_cfg" ] || return 2
+        # Versioned file manifest for the named policy only. Process-generated
+        # JSON is not required for this *configured* (not running) policy.
+        for file in network passwall2 dhcp firewall; do
+            file="$ci_cfg/$file"
+            [ ! -L "$file" ] || return 2
+            [ -e "$file" ] || return 1
+            [ -f "$file" ] && [ -r "$file" ] && [ -s "$file" ] || return 2
+            length="$(timeout -k 1 2 stat -c %s "$file")" || return 2
+            case "$length" in ''|*[!0-9]*) return 2 ;; esac
+            [ "${#length}" -le 7 ] && [ "$length" -gt 0 ] && [ "$length" -le 1048576 ] || return 2
+            # Bound actual bytes even if a writer grows the file after stat.
+            # pipefail propagates the reader error; no copy is written to disk.
+            digest="$(timeout -k 1 2 head -c 1048577 < "$file" | timeout -k 1 2 sha256sum)" || return 2
+            [ ! -L "$file" ] && [ -f "$file" ] || return 2
+            after_length="$(timeout -k 1 2 stat -c %s "$file")" || return 2
+            [ "$after_length" = "$length" ] || return 2
+            digest="${digest%% *}"
+            case "$digest" in ''|*[!0-9a-f]*) return 2 ;; esac
+            [ "${#digest}" -eq 64 ] || return 2
+            printf '%s\n' "$digest"
+        done
+    }
+
+    ci_bad_input() {
+        if [ "$1" -eq 1 ]; then ci_emit UNKNOWN REQUIRED_INPUT_MISSING false 70
+        else ci_emit UNKNOWN REQUIRED_INPUT_UNAVAILABLE false 70; fi
+    }
     newline="$(printf '\n.')"; newline="${newline%.}"
     cr="$(printf '\r')"
 
     # Preserve the final LF and detect truncation/multiline scalar values.
     ci_get() {
         local raw rc
-        raw="$(timeout -k 1 2 uci -q get "$1" 2>/dev/null | head -c 4098
+        raw="$(ci_uci 2 get "$1" 2>/dev/null | head -c 4098
             rc=$?
             [ "$rc" -eq 0 ] || exit "$rc"
             printf '.')"
@@ -697,7 +741,7 @@ hg_config_check() (
 
     ci_snapshot() {
         local raw
-        raw="$(timeout -k 1 4 uci -q show passwall2 2>/dev/null | head -c 1048577
+        raw="$(ci_uci 4 show passwall2 2>/dev/null | head -c 1048577
             [ "$?" -eq 0 ] || exit 1
             printf '.')"
         [ "$?" -eq 0 ] || return 1
@@ -709,7 +753,7 @@ hg_config_check() (
 
     ci_pending() {
         local raw
-        raw="$(timeout -k 1 2 uci -q changes passwall2 2>/dev/null | head -c 4097
+        raw="$(ci_uci 2 changes passwall2 2>/dev/null | head -c 4097
             [ "$?" -eq 0 ] || exit 1
             printf '.')"
         [ "$?" -eq 0 ] || return 2
@@ -868,7 +912,22 @@ hg_config_check() (
             [ "$remark" != Redmi-VPN-ONLY ]; then printf ACL_INVALID; return; fi
         ci_redmi_identity >/dev/null; rc=$?
         case "$rc" in 0) ;; 1) printf ACL_INVALID; return ;; *) printf OBSERVATION_INVALID; return ;; esac
-        node="$(ci_get passwall2.acl_A2dNs.node)" || { printf OBSERVATION_INVALID; return; }
+        node="$(ci_get passwall2.acl_A2dNs.node)"; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            # Only the named policy certifies a missing binding. Require a
+            # successful scan of the observed ACL section, not just a failed
+            # lookup. The enclosing check discards drift or pending edits.
+            if [ "$ci_scoped" = true ] && [ "$rc" -eq 1 ] &&
+                printf '%s' "${before%.}" | awk -F= -v acl='passwall2.acl_A2dNs' '
+                    $1==acl && $2=="acl_rule" {section=1}
+                    $1==(acl ".node") {binding=1}
+                    END {exit !(section && !binding)}'; then
+                printf NODE_NOT_FOUND
+            else
+                printf OBSERVATION_INVALID
+            fi
+            return
+        fi
         ci_node "$node"
     }
 
@@ -913,6 +972,10 @@ hg_config_check() (
         exit "$rc"
     }
 
+    if [ "$ci_scoped" = true ]; then
+        [ "$ci_profile_id" = cudy-tr3000-policy-v1 ] || ci_emit UNKNOWN UNSUPPORTED_PROFILE false 70
+        inputs_before="$(ci_inputs)" || ci_bad_input "$?"
+    fi
     ci_pending
     case "$?" in 0) ;; 1) ci_emit UNKNOWN UNCOMMITTED_CONFIG false 70 ;; *) ci_emit UNKNOWN OBSERVATION_INVALID false 70 ;; esac
     before="$(ci_snapshot)" || ci_emit UNKNOWN OBSERVATION_INVALID false 70
@@ -926,6 +989,10 @@ hg_config_check() (
     [ "$before" = "$after" ] || ci_emit UNKNOWN CONFIG_DRIFT false 70
     ci_pending
     case "$?" in 0) ;; 1) ci_emit UNKNOWN CONFIG_DRIFT false 70 ;; *) ci_emit UNKNOWN OBSERVATION_INVALID false 70 ;; esac
+    if [ "$ci_scoped" = true ]; then
+        inputs_after="$(ci_inputs)" || ci_bad_input "$?"
+        [ "$inputs_before" = "$inputs_after" ] || ci_emit UNKNOWN CONFIG_DRIFT false 70
+    fi
     result=OK
     for check in "$main_result" "$backup_result" "$torrent_result" "$redmi_result" "$shunt_result" "$kill_result"; do
         case "$check" in

@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -13,7 +14,9 @@ from acceptance import check as check_stable_acceptance
 
 
 def git(repo, *args):
-    return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.PIPE)
+    env = dict(os.environ, GIT_GRAFT_FILE=os.devnull)
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(repo), *args],
+                                   stderr=subprocess.PIPE, env=env)
 
 
 def allowed(path):
@@ -77,13 +80,25 @@ def write_tar(destination, manifest_name, manifest, files):
     return manifest_data
 
 
+# Stable pre-release qualification supports a numeric triple only. SemVer build
+# metadata does not make a release a prerelease; reject it until its protected
+# qualification/release contract is explicitly supported.
+STABLE_METADATA = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*')
+
+
 def build(repo, ref, output):
     commit = git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
     timestamp = int(git(repo, "show", "-s", "--format=%ct", commit))
     version, files = read_runtime(repo, commit)
+    if STABLE_METADATA.fullmatch(version):
+        raise ValueError('STABLE_BUILD_METADATA_UNSUPPORTED')
     if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         check_stable_acceptance(repo, commit, version)
-    stable_tags = {tag for tag in git(repo, 'tag', '--points-at', commit).decode().splitlines()
+    all_tags = git(repo, 'tag', '--points-at', commit).decode().splitlines()
+    ref_tag = ref.removeprefix('refs/tags/')
+    if any(STABLE_METADATA.fullmatch(tag.removeprefix('v')) for tag in (*all_tags, ref_tag)):
+        raise ValueError('STABLE_BUILD_METADATA_UNSUPPORTED')
+    stable_tags = {tag for tag in all_tags
                    if re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+', tag)}
     if re.fullmatch(r'(?:refs/tags/)?v?[0-9]+\.[0-9]+\.[0-9]+', ref):
         stable_tags.add(ref.removeprefix('refs/tags/'))

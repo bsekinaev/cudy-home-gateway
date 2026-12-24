@@ -51,13 +51,16 @@ API scope, and SIGNUM must continue to consume sanitized observation validity.
 
 Core-компоненты: WAN, DNS, MAIN.
 
-`DOWN` любого core-компонента делает overall `DOWN`.
-`DEGRADED` core-компонента делает overall `DEGRADED`.
-`UNKNOWN` core-компонента делает overall `UNKNOWN`, если нет более тяжёлого состояния.
+Для валидного наблюдения выбирается самое тяжёлое из трёх состояний, независимо от порядка:
+`DOWN > DEGRADED > UNKNOWN > MAINTENANCE > OK`. Например, WAN `UNKNOWN` и DNS `DEGRADED`
+дают тот же overall `DEGRADED`, что и WAN `DEGRADED` и DNS `UNKNOWN`, если MAIN `OK`.
 
 Service/policy-компоненты: Torrent, Redmi, ASATA, Tailscale.
 
-Их `DOWN` или `DEGRADED` понижает здоровый overall до `DEGRADED`, но не объявляет весь интернет-шлюз `DOWN`.
+Их `DOWN` или `DEGRADED` меняет overall с `OK` или `MAINTENANCE` на `DEGRADED`.
+Результат core `UNKNOWN`, `DEGRADED` или `DOWN` при этом сохраняется.
+Сервисный `UNKNOWN` учитывается в `attention_count`, но не меняет overall.
+Поэтому overall `OK` сам по себе не подтверждает доступ с телефона REDMI.
 
 ## External evidence
 

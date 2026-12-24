@@ -169,6 +169,64 @@ hg_redmi_dns_collect() {
     esac
 }
 
+# POSIX pipelines report awk's exit status, not nft's. Keep large rule sets
+# streaming; terminate even a partial final line and append our own last record.
+# Both readers below emit a count only if that final record confirms success.
+hg_redmi_nft_listing() {
+    if nft -a list "$@" 2>/dev/null; then
+        printf '\nHG_NFT_READ_OK\n'
+    else
+        printf '\nHG_NFT_READ_FAILED\n'
+    fi
+}
+
+
+# Canonical nft text evidence only. A role label must be in actual trailing
+# comment metadata, not in log prefixes, interface names or quoted text.
+hg_redmi_nft_rule_count() {
+    awk -v mode="$1" -v label="$2" -v ip="$HG_REDMI_CLIENT_IPV4" -v mac="$HG_REDMI_CLIENT_MAC" '
+        function labelled_rule(line, prefix, quoted, body) {
+            # Consume complete quoted strings, including escaped quotes.
+            # Replace them before looking for source or jump tokens.
+            while (match(line, /"([^"\\]|\\.)*"/)) {
+                prefix = substr(line, 1, RSTART - 1)
+                if (index(prefix, "\"") || index(prefix, "#")) return ""
+                quoted = substr(line, RSTART + 1, RLENGTH - 2)
+                line = substr(line, RSTART + RLENGTH)
+                body = body prefix "@quoted@"
+                if (prefix ~ /(^|[[:space:]])comment[[:space:]]+$/) {
+                    if (index(quoted, label) &&
+                        line ~ /^[[:space:]]*(#[[:space:]]*handle[[:space:]]+[0-9]+[[:space:]]*)?$/)
+                        return body
+                    return ""
+                }
+            }
+            return ""
+        }
+        index($0, label) {
+            rule = labelled_rule($0)
+            if (rule == "") next
+            n = split(rule, fields)
+            src = 0; reject = 0
+            for (i = 1; i <= n; i++) {
+                # Exact direct source selector, not evaluation of sets,
+                # ranges, ordering, negation, or packet paths.
+                if (i + 2 <= n && fields[i+1] == "saddr" && fields[i+3] != "-") {
+                    if (fields[i] == "ip" && ip != "" && fields[i+2] == ip)
+                        src = 1
+                    if (mode == "policy" && fields[i] == "ether" && mac != "" &&
+                        tolower(fields[i+2]) == tolower(mac))
+                        src = 1
+                }
+                if (i + 1 <= n && fields[i] == "jump" && fields[i+1] == "reject_to_wan")
+                    reject = 1
+            }
+            if (src && (mode == "policy" || reject)) count++
+        }
+        END { if ($0 == "HG_NFT_READ_OK") print count + 0 }
+    '
+}
+
 hg_redmi_collect() {
     HG_REDMI_STATE='UNKNOWN'
     HG_REDMI_CONFIG_STATE='UNKNOWN'
@@ -248,12 +306,9 @@ hg_redmi_collect() {
 
     if command -v nft >/dev/null 2>&1 && [ -n "$HG_REDMI_REMARK" ]; then
         HG_REDMI_POLICY_RULES="$(
-            nft -a list table inet passwall2 2>/dev/null |
-                awk -v remark="$HG_REDMI_REMARK" -v ip="$HG_REDMI_CLIENT_IPV4" -v mac="$HG_REDMI_CLIENT_MAC" '
-                    index($0, remark) && ((ip != "" && index($0, ip)) || (mac != "" && index(tolower($0), tolower(mac)))) { count++ }
-                    END { print count + 0 }
-                '
-        )"
+            hg_redmi_nft_listing table inet passwall2 |
+                hg_redmi_nft_rule_count policy "$HG_REDMI_REMARK"
+        )" || HG_REDMI_POLICY_RULES=''
 
         case "$HG_REDMI_POLICY_RULES" in
             ''|*[!0-9]*) HG_REDMI_POLICY_RULES='' ;;
@@ -265,12 +320,9 @@ hg_redmi_collect() {
     killswitch_comment="${HG_REDMI_KILLSWITCH_COMMENT:-Redmi VPN Kill-Switch}"
     if command -v nft >/dev/null 2>&1 && [ -n "$HG_REDMI_CLIENT_IPV4" ]; then
         HG_REDMI_KILLSWITCH_RULES="$(
-            nft -a list chain inet fw4 forward_lan 2>/dev/null |
-                awk -v ip="$HG_REDMI_CLIENT_IPV4" -v comment="$killswitch_comment" '
-                    index($0, "ip saddr " ip) && index($0, comment) && index($0, "reject_to_wan") { count++ }
-                    END { print count + 0 }
-                '
-        )"
+            hg_redmi_nft_listing chain inet fw4 forward_lan |
+                hg_redmi_nft_rule_count killswitch "$killswitch_comment"
+        )" || HG_REDMI_KILLSWITCH_RULES=''
 
         case "$HG_REDMI_KILLSWITCH_RULES" in
             ''|*[!0-9]*) HG_REDMI_KILLSWITCH_RULES='' ;;

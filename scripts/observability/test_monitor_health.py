@@ -64,6 +64,43 @@ hg_status_collect() {
         self.assertIn('Overall: UNKNOWN', r.stdout)
         self.assertIn('Observation: false (config_drift)', r.stdout)
 
+    def test_dns_or_firewall_config_change_during_sample_invalidates_votes(self):
+        # A writer can replace a config between the two observations. Never
+        # attribute its pre-change and post-change results to the same context.
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)
+            for name in ('dhcp', 'firewall'):
+                (cfg / name).write_text('before\n')
+            environment = {'HG_MONITOR_CONFIG_DIR': tmp}
+            control = self.collect(env_extra=environment)
+            self.assertTrue(control['observation']['valid'])
+            self.assertEqual(control['overall_state'], 'OK')
+            for name in ('dhcp', 'firewall'):
+                with self.subTest(name=name):
+                    report = self.collect(
+                        f'printf after > "$HG_MONITOR_CONFIG_DIR/{name}"', environment)
+                    self.assert_invalid(report, 'config_drift')
+
+    def test_dns_or_firewall_appearance_and_disappearance_invalidate(self):
+        for name in ('dhcp', 'firewall'):
+            for operation in ('appear', 'disappear'):
+                with self.subTest(name=name, operation=operation), tempfile.TemporaryDirectory() as tmp:
+                    cfg = Path(tmp)
+                    if operation == 'disappear':
+                        (cfg / name).write_text('before\n')
+                        action = f'rm "$HG_MONITOR_CONFIG_DIR/{name}"'
+                    else:
+                        action = f'printf after > "$HG_MONITOR_CONFIG_DIR/{name}"'
+                    report = self.collect(action, {'HG_MONITOR_CONFIG_DIR': tmp})
+                    self.assert_invalid(report, 'config_drift')
+
+    def test_failed_config_hash_invalidates_observation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'dhcp').write_text('before\n')
+            action = 'sha256sum() { return 1; }'
+            report = self.collect(action, {'HG_MONITOR_CONFIG_DIR': tmp})
+            self.assert_invalid(report, 'fingerprint_unavailable')
+
     def test_invalid_fingerprint_and_timing(self):
         self.assert_invalid(self.collect("HG_OBS_CONFIG_BEFORE=''"), 'fingerprint_unavailable')
         self.assert_invalid(self.collect('HG_OBS_START=bad'), 'uptime_invalid')

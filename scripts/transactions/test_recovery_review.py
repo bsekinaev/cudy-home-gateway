@@ -107,6 +107,8 @@ class RecoveryReviewTests(unittest.TestCase):
                   'boot_id': 'current-boot', 'received_uptime': 20}
         for override, accepted in (
             ({}, True),
+            ({'received_uptime': 34}, True),
+            ({'received_uptime': 35}, False),
             ({'received_uptime': 36}, False),
             ({'received_uptime': 9}, False),
             ({'boot_id': 'new-boot'}, False),
@@ -138,6 +140,8 @@ class RecoveryReviewTests(unittest.TestCase):
             ({}, 'COMMIT'),
             ({'receipt': None}, 'WAIT_FOR_VERIFICATION'),
             ({'socks': 'FAILED'}, 'ROLLBACK'),
+            ({'received_uptime': 34}, 'COMMIT'),
+            ({'received_uptime': 35}, 'ROLLBACK'),
             ({'received_uptime': 36}, 'ROLLBACK'),
             ({'boot_id': 'reboot', 'received_uptime': 0}, 'ROLLBACK'),
             ({'config_sha256': '3' * 64, 'socks': 'FAILED'}, 'STOP_CONFIG_CONFLICT'),

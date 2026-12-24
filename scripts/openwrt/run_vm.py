@@ -22,16 +22,16 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 KERNEL_SHA = 'e440f082d59550072b1421f10d1a83449c6a4cf356eea5bfa9ac1306978d649b'
 PACKAGE_SHA = {
-    'coreutils-base64-9.9-r2.apk': '5f8e6073e8074515830789aff5adb5601447468b62643016fd277ec3dd7e16f4',
-    'packages.adb': 'd0fe864ac61705f34e401099719ea3cf37625912eb3d54260a7cbcdcc8ae9126',
-    'coreutils-9.9-r2.apk': 'fe275266eb3d917162986bad82d2d74bc3763db9f497a584b77215e40e53f158',
-    'coreutils-stat-9.9-r2.apk': '8efa0a3c4e54ef0b91dd6176f494567b0732b550672185aaff2f1e9cf3122ba2',
-    'coreutils-timeout-9.9-r2.apk': '5a9d7cbff353150164ba6e61457b65c699c5f94a62c3eb48606a6b4c6abf7257',
+    'coreutils-base64-9.9-r2.apk': '642725e1761db8b36623ff83217121afdafc31e9120f518cffc4120f9de6c421',
+    'packages.adb': '066ad865a046d404f4296d46ff8a3fe557d03fe39364a5f0485b9efe5241973f',
+    'coreutils-9.9-r2.apk': '29568b586ed55f1cea0d46768c9b1f6b9274361a343092cd6f3dcd4db70d111e',
+    'coreutils-stat-9.9-r2.apk': '15b4a3577101c393bd9f9d4c404c51a77a45491b1cabf0063c72d460e098e1f0',
+    'coreutils-timeout-9.9-r2.apk': 'f90cb13d985e307ec6493583282e23d0c03aeb4f200c38036857f7a2ddc39979',
 }
 ROOTFS_SHA = 'a1cb366a0af03d0f4afbce90aed9b4db35b07140629eabf7ae21c45dc08eeb23'
 RESULT = re.compile(r'^HGVM_RESULT=(PASS|FAIL) TOTAL=([0-9]+) FAILED=([0-9]+) SCOPE=ISOLATED_X86_NOT_CUDY$', re.M)
 CHECK = re.compile(r'^HGVM_CHECK=([a-z0-9_]+):(PASS|FAIL)$', re.M)
-REBOOT_SCENARIOS = ('owner-wan', 'owner-monitor', 'owner-series', 'owner-update', 'rc-b-crash-apply', 'rc-b-crash-restore', 'retirement-reboot',
+REBOOT_SCENARIOS = ('backup-restore-boot', 'owner-wan', 'owner-monitor', 'owner-series', 'owner-update', 'rc-b-crash-apply', 'rc-b-crash-restore', 'retirement-reboot',
                     'baseline', 'overlay-identity', 'runtime-crash-apply', 'runtime-crash-restore', 'runtime-crash-phase')
 
 
@@ -343,7 +343,28 @@ def inject(image, workspace, commit, packages, scenario):
                 put('/opt/hg-vm-lab/series-b.tar.gz',next((workspace/'series-b').glob('*.tar.gz')).read_bytes(),0o600)
                 metadata['fixture_commit']=fixture_commit
             (workspace/'series-fixture.json').write_text(json.dumps(metadata))
-    guest={'owner-update':'guest-owner-update.sh','retirement-reboot':'guest-retirement.sh','rc-b-crash-apply':'guest-rc-b-crash-apply.sh','rc-b-crash-restore':'guest-rc-b-crash-restore.sh','rc-b-root-cycle':'guest-rc-b.sh', 'baseline':'guest-smoke.sh', 'legacy-snapshot':'guest-snapshot.sh', 'candidate-snapshot':'guest-candidate.sh', 'overlay-identity':'guest-overlay.sh', 'runtime-cycle':'guest-runtime.sh', 'runtime-crash-apply':'guest-crash-apply.sh', 'runtime-crash-restore':'guest-crash-restore.sh', 'runtime-crash-phase':'guest-crash-phase.sh', 'rc-a-package':'guest-rc-a.sh', 'control-cycle':'guest-controls.sh', 'service-cycle':'guest-service-cycle.sh'}[scenario]
+    if scenario == 'backup-restore-boot':
+        # The public archive and negative controls are generated/admitted by the
+        # exact selected Git blobs, not owner backups or a dirty working tree.
+        builder = workspace / 'cp16-builder'
+        builder.mkdir(mode=0o700)
+        for filename in ('lab_vm_fixture.py', 'verify.py'):
+            (builder / filename).write_bytes(git('show', commit + ':scripts/backup/' + filename))
+        generated = workspace / 'cp16-public-fixture'
+        generated.mkdir(mode=0o700)
+        subprocess.run([sys.executable, '-B', str(builder / 'lab_vm_fixture.py'),
+                        '--output', str(generated)], check=True, timeout=15)
+        names = {'approved.tar.gz', 'approved.sha256', 'corrupt.tar.gz',
+                 'traversal.tar.gz', 'different.tar.gz', 'inventory.json',
+                 'files.sha256', 'modes.txt', 'links.txt', 'tree.txt', 'admission.json'}
+        require({p.name for p in generated.iterdir()} == names, 'BACKUP_FIXTURE_INVENTORY')
+        for name in sorted(names):
+            put('/opt/hg-vm-lab/cp16/' + name, (generated / name).read_bytes(), 0o600)
+        evidence = json.loads((generated / 'admission.json').read_text())
+        evidence['archive_sha256'] = hashlib.sha256((generated / 'approved.tar.gz').read_bytes()).hexdigest()
+        evidence['inventory_sha256'] = hashlib.sha256((generated / 'inventory.json').read_bytes()).hexdigest()
+        (workspace / 'backup-fixture-evidence.json').write_text(json.dumps(evidence))
+    guest={'backup-restore-boot':'guest-backup-restore.sh','main-service-hold':'guest-main-service-hold.sh','main-restore-ack-gap':'guest-main-restore-ack-gap.sh','owner-update':'guest-owner-update.sh','retirement-reboot':'guest-retirement.sh','rc-b-crash-apply':'guest-rc-b-crash-apply.sh','rc-b-crash-restore':'guest-rc-b-crash-restore.sh','rc-b-root-cycle':'guest-rc-b.sh', 'baseline':'guest-smoke.sh', 'legacy-snapshot':'guest-snapshot.sh', 'candidate-snapshot':'guest-candidate.sh', 'overlay-identity':'guest-overlay.sh', 'runtime-cycle':'guest-runtime.sh', 'runtime-crash-apply':'guest-crash-apply.sh', 'runtime-crash-restore':'guest-crash-restore.sh', 'runtime-crash-phase':'guest-crash-phase.sh', 'rc-a-package':'guest-rc-a.sh', 'control-cycle':'guest-controls.sh', 'service-cycle':'guest-service-cycle.sh'}[scenario]
     if requested_scenario in ('owner-series', 'owner-monitor', 'owner-wan'): guest = 'guest-owner-series.sh'
     smoke = git('show', commit + ':scripts/openwrt/' + guest)
     if requested_scenario in ('owner-series', 'owner-monitor', 'owner-wan'):
@@ -402,7 +423,7 @@ def run(args):
         # The baseline includes two guest boots and PassWall recovery fixtures.
         # TCG-only hosts need a separate bounded budget; assertions are unchanged.
         console = bytearray(); progress = 0
-        deadline = time.monotonic() + (7200 if args.scenario in ('owner-series','owner-monitor','owner-wan') else 1800 if args.scenario=='owner-update' else 900 if args.scenario=='retirement-reboot' else 600 if args.scenario in ('rc-b-crash-apply','rc-b-crash-restore') else 300 if args.scenario in ('baseline','rc-b-root-cycle','control-cycle','service-cycle') else 180)
+        deadline = time.monotonic() + (7200 if args.scenario in ('owner-series','owner-monitor','owner-wan') else 1800 if args.scenario=='owner-update' else 900 if args.scenario=='retirement-reboot' else 600 if args.scenario in ('rc-b-crash-apply','rc-b-crash-restore') else 300 if args.scenario in ('backup-restore-boot','baseline','rc-b-root-cycle','control-cycle','service-cycle') else 180)
         try:
             for boot in range(2 if args.scenario in REBOOT_SCENARIOS else 1):
                 child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -451,6 +472,7 @@ def run(args):
         report.update(commit=commit, scenario=args.scenario, kernel_sha256=KERNEL_SHA, rootfs_sha256=ROOTFS_SHA,
                       network_devices=0, host_shared_directories=0, package_sha256=PACKAGE_SHA)
         if args.scenario in ('owner-series','owner-monitor','owner-wan'): report.update(json.loads((workspace/'series-fixture.json').read_text()))
+        if args.scenario == 'backup-restore-boot': report['synthetic_backup_admission'] = json.loads((workspace/'backup-fixture-evidence.json').read_text())
         if args.scenario == 'owner-update': report.update(json.loads((workspace/'owner-update-fixture.json').read_text()))
         if args.scenario in REBOOT_SCENARIOS: report['reboot_mechanism']='GUEST_REBOOT_SUPERVISED_COLD_BOOT'
         return report
@@ -461,7 +483,7 @@ def failure_report(error):
     reason = str(error) if isinstance(error, ValueError) else ''
     allowed = {'GUEST_REBOOT_NOT_OBSERVED', 'VM_TIME_LIMIT', 'INPUT_SHA256', 'PACKAGE_INDEX_SHA256', 'PACKAGE_SHA256',
                'INPUT_TYPE_OR_SIZE', 'DEBUGFS_PATH', 'GUEST_PATH', 'RUNTIME_INVENTORY',
-               'NO_SINGLE_COMPLETION', 'INCOMPLETE_CHECKS', 'COUNT_MISMATCH',
+               'BACKUP_FIXTURE_INVENTORY', 'NO_SINGLE_COMPLETION', 'INCOMPLETE_CHECKS', 'COUNT_MISMATCH',
                'STATUS_MISMATCH', 'EXPANDED_IMAGE_LIMIT', 'CONSOLE_LIMIT', 'VM_EXIT_FAILED'}
     if reason not in allowed:
         reason = ('IO_ERROR' if isinstance(error, OSError) else
@@ -479,7 +501,7 @@ def main():
     parser.add_argument('--bios', type=Path)
     parser.add_argument('--packages-directory', type=Path, required=True, help='Pinned official stat/timeout APKs, installed offline only in guest')
     parser.add_argument('--ref', default='HEAD')
-    parser.add_argument('--scenario', choices=('owner-wan', 'owner-monitor', 'owner-series', 'owner-update', 'rc-b-crash-apply', 'rc-b-crash-restore', 'retirement-reboot', 'rc-b-root-cycle', 'baseline', 'legacy-snapshot', 'candidate-snapshot', 'overlay-identity', 'runtime-cycle', 'runtime-crash-apply', 'runtime-crash-restore', 'runtime-crash-phase', 'rc-a-package', 'control-cycle', 'service-cycle'), default='baseline')
+    parser.add_argument('--scenario', choices=('backup-restore-boot', 'main-service-hold', 'main-restore-ack-gap', 'owner-wan', 'owner-monitor', 'owner-series', 'owner-update', 'rc-b-crash-apply', 'rc-b-crash-restore', 'retirement-reboot', 'rc-b-root-cycle', 'baseline', 'legacy-snapshot', 'candidate-snapshot', 'overlay-identity', 'runtime-cycle', 'runtime-crash-apply', 'runtime-crash-restore', 'runtime-crash-phase', 'rc-a-package', 'control-cycle', 'service-cycle'), default='baseline')
     parser.add_argument('--diagnostic-log', type=Path, help='Private local diagnostic only; never CI artifact')
     args = parser.parse_args()
     try: report = run(args)
