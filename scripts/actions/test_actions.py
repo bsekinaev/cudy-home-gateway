@@ -66,9 +66,35 @@ exit "${HG_ACTION_TEST_RC:-0}"
         state = self.state()
         self.assertEqual(state['records'][0]['phase'], 'DONE')
         self.assertEqual((self.base / 'state/actions.json').stat().st_mode & 0o777, 0o600)
+        self.assert_public_audit(token, state['records'][0])
+
+    def assert_public_audit(self, token, row):
         shown = self.run_action('show')
+        self.assertEqual(shown.returncode, 0, shown.stdout + shown.stderr)
         self.assertNotIn(token, shown.stdout)
-        self.assertNotIn('111', shown.stdout)
+        self.assertEqual(json.loads(shown.stdout), {
+            'schema_version': 1,
+            'enabled': True,
+            'actions': ['restart-tailscale', 'restart-uhttpd'],
+            'records': [{
+                'action': 'restart-tailscale', 'phase': 'DONE',
+                'created': row['created'], 'finished': row['finished'],
+            }],
+        })
+
+    def test_public_audit_timestamp_can_contain_private_id_digits(self):
+        token = self.prepare()
+        self.assertEqual(self.confirm(token).returncode, 0)
+        state = self.state()
+        row = state['records'][0]
+        # Valid timestamps containing both synthetic Telegram IDs must not
+        # trigger a false disclosure alert. The JSON allowlist still rejects
+        # any extra identity, token or internal state fields.
+        stamp = 1798111222
+        row.update(created=stamp, expires=stamp + 120, started=stamp,
+                   finished=stamp, maintenance_until=stamp + 30)
+        self.rewrite(state)
+        self.assert_public_audit(token, row)
 
     def test_openwrt_rc_common_shebang_is_honored(self):
         rc = self.base / 'rc.common'
